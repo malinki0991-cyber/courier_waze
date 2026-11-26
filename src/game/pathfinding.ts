@@ -5,6 +5,7 @@ import {
   distanceToRiver,
   distanceToRoad,
   getActiveMapId,
+  getPondProximityAt,
   groundHeightAt,
   hasHarborWater,
   hasRiverOnMap,
@@ -82,7 +83,14 @@ export class NavGrid {
     const hasHarbor = hasHarborWater(mapId);
     const mainBridgeZ = hasRiver ? riverCenterZ(roadCenterX(0, mapId), mapId) : 0;
     const mainBridgeX = hasRiver ? roadCenterX(mainBridgeZ, mapId) : 0;
-    const westBridgeX = mapId === 'river_kpp' ? -16 : roadCenterX(-58, mapId);
+    const westBridgeX =
+      mapId === 'river_kpp'
+        ? -16
+        : mapId === 'forest_frontier'
+        ? -22
+        : mapId === 'rural_village'
+        ? -24
+        : roadCenterX(-58, mapId);
     const westBridgeZ = hasRiver ? riverCenterZ(westBridgeX, mapId) : 0;
 
     for (let r = 0; r < this.rows; r++) {
@@ -105,13 +113,22 @@ export class NavGrid {
           continue;
         }
 
+        const pond = getPondProximityAt(wx, wz, mapId);
+        if (pond.pond && pond.normDist < 0.85 && groundHeightAt(wx, wz, mapId) < pond.pond.waterY - 0.14) {
+          this.grid[r * this.cols + c] = 1;
+          continue;
+        }
+
         if (hasRiver) {
           const nearMainBridge =
             Math.abs(wx - mainBridgeX) < 3.4 && Math.abs(wz - mainBridgeZ) < 8.0;
           const nearWestBridge =
-            mapId === 'river_kpp' &&
-            Math.abs(wx - westBridgeX) < 2.2 &&
-            Math.abs(wz - westBridgeZ) < 7.5;
+            (mapId === 'river_kpp' &&
+              Math.abs(wx - westBridgeX) < 2.2 &&
+              Math.abs(wz - westBridgeZ) < 7.5) ||
+            ((mapId === 'forest_frontier' || mapId === 'rural_village') &&
+              Math.abs(wx - westBridgeX) < 1.35 &&
+              Math.abs(wz - westBridgeZ) < 5.2);
           if (!nearMainBridge && !nearWestBridge && distanceToRiver(wx, wz, mapId) < 3.6) {
             if (groundHeightAt(wx, wz, mapId) < -0.35 && distanceToRoad(wx, wz, mapId) > 3.2) {
               this.grid[r * this.cols + c] = 1;
@@ -157,6 +174,8 @@ export class NavGrid {
       carveRect(mainBridgeX - 2.8, mainBridgeX + 2.8, mainBridgeZ - 7.5, mainBridgeZ + 7.5);
       if (mapId === 'river_kpp') {
         carveRect(westBridgeX - 1.6, westBridgeX + 1.6, westBridgeZ - 7.0, westBridgeZ + 7.0);
+      } else if (mapId === 'forest_frontier' || mapId === 'rural_village') {
+        carveRect(westBridgeX - 1.0, westBridgeX + 1.0, westBridgeZ - 5.0, westBridgeZ + 5.0);
       }
     }
   }

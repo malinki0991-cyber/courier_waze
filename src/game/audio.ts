@@ -24,12 +24,21 @@ export class SpatialAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private ambientGain: GainNode | null = null;
+  private uiGain: GainNode | null = null;
   private radioGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private indoorFilter: BiquadFilterNode | null = null;
+  private indoorDryGain: GainNode | null = null;
+  private indoorReverb: ConvolverNode | null = null;
+  private indoorWetGain: GainNode | null = null;
+  private isIndoors = false;
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
   private riverGain: GainNode | null = null;
+  private industrialHumGain: GainNode | null = null;
+  private biomeKind: 'forest' | 'village' | 'industrial' | 'open' = 'open';
   private ewStaticGain: GainNode | null = null;
   private droneOsc: OscillatorNode | null = null;
   private droneGain: GainNode | null = null;
@@ -70,11 +79,35 @@ export class SpatialAudioEngine {
     this.ctx = new AudioCtx();
     this.masterGain = this.ctx.createGain();
     this.sfxGain = this.ctx.createGain();
+    this.ambientGain = this.ctx.createGain();
+    this.uiGain = this.ctx.createGain();
     this.radioGain = this.ctx.createGain();
     this.musicGain = this.ctx.createGain();
 
+    this.indoorFilter = this.ctx.createBiquadFilter();
+    this.indoorFilter.type = 'lowpass';
+    this.indoorFilter.frequency.value = 21500;
+    this.indoorFilter.Q.value = 0.7;
+
+    this.indoorDryGain = this.ctx.createGain();
+    this.indoorDryGain.gain.value = 1.0;
+
+    this.indoorWetGain = this.ctx.createGain();
+    this.indoorWetGain.gain.value = 0.0;
+
+    this.indoorReverb = this.ctx.createConvolver();
+    this.indoorReverb.buffer = this.createRoomImpulseBuffer(0.42);
+
     this.masterGain.connect(this.ctx.destination);
-    this.sfxGain.connect(this.masterGain);
+    this.sfxGain.connect(this.indoorFilter);
+    this.indoorFilter.connect(this.indoorDryGain);
+    this.indoorDryGain.connect(this.masterGain);
+    this.indoorFilter.connect(this.indoorReverb);
+    this.indoorReverb.connect(this.indoorWetGain);
+    this.indoorWetGain.connect(this.masterGain);
+
+    this.ambientGain.connect(this.masterGain);
+    this.uiGain.connect(this.masterGain);
     this.radioGain.connect(this.masterGain);
     this.musicGain.connect(this.masterGain);
 
@@ -84,12 +117,40 @@ export class SpatialAudioEngine {
     this.setupAmbientWind();
     this.setupAmbientRain();
     this.setupAmbientRiver();
+    this.setupIndustrialHum();
     this.setupEwStatic();
     this.setupDroneLoops();
     this.setupHelicopterLoop();
     this.setupVehicleEngineLoop();
 
     this.initialized = true;
+  }
+
+  private createRoomImpulseBuffer(seconds: number): AudioBuffer {
+    const ctx = this.ctx!;
+    const length = Math.floor(ctx.sampleRate * seconds);
+    const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      for (let i = 0; i < length; i++) {
+        const decay = Math.pow(1 - i / length, 2.8);
+        data[i] = (Math.random() * 2 - 1) * decay * 0.45;
+      }
+    }
+    return buffer;
+  }
+
+  public setIndoorAcoustic(inside: boolean): void {
+    this.isIndoors = inside;
+    if (!this.ctx || !this.indoorFilter || !this.indoorDryGain || !this.indoorWetGain) return;
+    const now = this.ctx.currentTime;
+    this.indoorFilter.frequency.setTargetAtTime(inside ? 2350 : 21500, now, 0.08);
+    this.indoorDryGain.gain.setTargetAtTime(inside ? 0.88 : 1.0, now, 0.08);
+    this.indoorWetGain.gain.setTargetAtTime(inside ? 0.22 : 0.0, now, 0.08);
+  }
+
+  public setBiomeAmbience(kind: 'forest' | 'village' | 'industrial' | 'open'): void {
+    this.biomeKind = kind;
   }
 
   public updateSettings(settings: GameSettings): void {
@@ -107,6 +168,12 @@ export class SpatialAudioEngine {
     const now = this.ctx.currentTime;
     this.masterGain.gain.setTargetAtTime(this.settings.masterVolume, now, 0.05);
     this.sfxGain.gain.setTargetAtTime(this.settings.sfxVolume, now, 0.05);
+    if (this.ambientGain) {
+      this.ambientGain.gain.setTargetAtTime(this.settings.ambientVolume ?? 0.72, now, 0.06);
+    }
+    if (this.uiGain) {
+      this.uiGain.gain.setTargetAtTime(this.settings.uiVolume ?? 0.8, now, 0.05);
+    }
     this.radioGain.gain.setTargetAtTime(this.settings.radioVolume, now, 0.05);
     if (this.musicGain) {
       this.musicGain.gain.setTargetAtTime(this.settings.musicVolume ?? 0.42, now, 0.08);
@@ -132,7 +199,8 @@ export class SpatialAudioEngine {
   }
 
   private setupAmbientWind(): void {
-    if (!this.ctx || !this.noiseBuffer || !this.sfxGain) return;
+    const dest = this.ambientGain ?? this.sfxGain;
+    if (!this.ctx || !this.noiseBuffer || !dest) return;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     src.loop = true;
@@ -147,12 +215,13 @@ export class SpatialAudioEngine {
 
     src.connect(this.windFilter);
     this.windFilter.connect(this.windGain);
-    this.windGain.connect(this.sfxGain);
+    this.windGain.connect(dest);
     src.start();
   }
 
   private setupAmbientRain(): void {
-    if (!this.ctx || !this.noiseBuffer || !this.sfxGain) return;
+    const dest = this.ambientGain ?? this.sfxGain;
+    if (!this.ctx || !this.noiseBuffer || !dest) return;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     src.loop = true;
@@ -166,12 +235,13 @@ export class SpatialAudioEngine {
 
     src.connect(filter);
     filter.connect(this.rainGain);
-    this.rainGain.connect(this.sfxGain);
+    this.rainGain.connect(dest);
     src.start();
   }
 
   private setupAmbientRiver(): void {
-    if (!this.ctx || !this.noiseBuffer || !this.sfxGain) return;
+    const dest = this.ambientGain ?? this.sfxGain;
+    if (!this.ctx || !this.noiseBuffer || !dest) return;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     src.loop = true;
@@ -186,8 +256,25 @@ export class SpatialAudioEngine {
 
     src.connect(filter);
     filter.connect(this.riverGain);
-    this.riverGain.connect(this.sfxGain);
+    this.riverGain.connect(dest);
     src.start();
+  }
+
+  private setupIndustrialHum(): void {
+    const dest = this.ambientGain ?? this.sfxGain;
+    if (!this.ctx || !dest) return;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.value = 50;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 140;
+    this.industrialHumGain = this.ctx.createGain();
+    this.industrialHumGain.gain.value = 0;
+    osc.connect(f);
+    f.connect(this.industrialHumGain);
+    this.industrialHumGain.connect(dest);
+    osc.start();
   }
 
   private setupEwStatic(): void {
@@ -447,47 +534,72 @@ export class SpatialAudioEngine {
       listener.upZ.setTargetAtTime(listenerUp.z, now, 0.02);
     }
 
+    const indoorAtten = this.isIndoors ? 0.36 : 1.0;
+
     if (this.windFilter && this.windGain) {
       const gust = 0.5 + 0.5 * Math.sin(time * 0.45) * Math.cos(time * 0.21);
-      const baseFreq = inForest ? 620 : 280;
+      const baseFreq = this.isIndoors ? 190 : inForest ? 620 : 280;
       this.windFilter.frequency.setTargetAtTime(baseFreq + gust * (inForest ? 340 : 240), now, 0.2);
       this.windGain.gain.setTargetAtTime(
-        (0.08 + windStrength * 0.14 + (inForest ? 0.065 : 0)) * (0.7 + gust * 0.42),
+        (0.08 + windStrength * 0.14 + (inForest ? 0.065 : 0)) * (0.7 + gust * 0.42) * indoorAtten,
         now,
         0.2
       );
     }
 
     if (this.rainGain) {
-      const targetRain = this.settings.rainEnabled ? rainIntensity * 0.24 : 0;
+      const targetRain = this.settings.rainEnabled ? rainIntensity * 0.24 * (this.isIndoors ? 0.45 : 1.0) : 0;
       this.rainGain.gain.setTargetAtTime(targetRain, now, 0.3);
     }
 
     if (this.riverGain) {
-      this.riverGain.gain.setTargetAtTime(THREE.MathUtils.clamp(riverProximity, 0, 1) * 0.19, now, 0.25);
+      this.riverGain.gain.setTargetAtTime(THREE.MathUtils.clamp(riverProximity, 0, 1) * 0.19 * indoorAtten, now, 0.25);
     }
 
-    if (inForest && rainIntensity < 0.35 && time > this.nextChirpTime && this.sfxGain) {
+    if (this.industrialHumGain) {
+      const targetHum = this.biomeKind === 'industrial' ? (this.isIndoors ? 0.036 : 0.022) : 0;
+      this.industrialHumGain.gain.setTargetAtTime(targetHum, now, 0.4);
+    }
+
+    const ambDest = this.ambientGain ?? this.sfxGain;
+    if ((inForest || this.biomeKind === 'village') && rainIntensity < 0.35 && time > this.nextChirpTime && ambDest && !this.isIndoors) {
       if (!isNight) {
         this.nextChirpTime = time + 2.1 + Math.random() * 4.2;
-        const notes = 2 + Math.floor(Math.random() * 2);
-        const baseF = 2150 + Math.random() * 1450;
-        for (let n = 0; n < notes; n++) {
-          const offset = n * (0.085 + Math.random() * 0.04);
+        if (this.biomeKind === 'village' && Math.random() < 0.32) {
+          // Distant village rooster / rural crow harmonic
           const osc = this.ctx.createOscillator();
-          osc.type = 'sine';
-          const nf = baseF * (1 + (n % 2 === 0 ? 0.14 : -0.09));
-          osc.frequency.setValueAtTime(nf, now + offset);
-          osc.frequency.exponentialRampToValueAtTime(nf * 1.24, now + offset + 0.045);
-          osc.frequency.exponentialRampToValueAtTime(nf * 0.88, now + offset + 0.095);
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(520, now);
+          osc.frequency.linearRampToValueAtTime(640, now + 0.12);
+          osc.frequency.linearRampToValueAtTime(420, now + 0.28);
           const cg = this.ctx.createGain();
-          cg.gain.setValueAtTime(0.001, now + offset);
-          cg.gain.linearRampToValueAtTime(0.024, now + offset + 0.018);
-          cg.gain.exponentialRampToValueAtTime(0.0005, now + offset + 0.11);
+          cg.gain.setValueAtTime(0.001, now);
+          cg.gain.linearRampToValueAtTime(0.022, now + 0.04);
+          cg.gain.exponentialRampToValueAtTime(0.0005, now + 0.3);
           osc.connect(cg);
-          cg.connect(this.sfxGain);
-          osc.start(now + offset);
-          osc.stop(now + offset + 0.12);
+          cg.connect(ambDest);
+          osc.start(now);
+          osc.stop(now + 0.32);
+        } else {
+          const notes = 2 + Math.floor(Math.random() * 2);
+          const baseF = 2150 + Math.random() * 1450;
+          for (let n = 0; n < notes; n++) {
+            const offset = n * (0.085 + Math.random() * 0.04);
+            const osc = this.ctx.createOscillator();
+            osc.type = 'sine';
+            const nf = baseF * (1 + (n % 2 === 0 ? 0.14 : -0.09));
+            osc.frequency.setValueAtTime(nf, now + offset);
+            osc.frequency.exponentialRampToValueAtTime(nf * 1.24, now + offset + 0.045);
+            osc.frequency.exponentialRampToValueAtTime(nf * 0.88, now + offset + 0.095);
+            const cg = this.ctx.createGain();
+            cg.gain.setValueAtTime(0.001, now + offset);
+            cg.gain.linearRampToValueAtTime(0.024, now + offset + 0.018);
+            cg.gain.exponentialRampToValueAtTime(0.0005, now + offset + 0.11);
+            osc.connect(cg);
+            cg.connect(ambDest);
+            osc.start(now + offset);
+            osc.stop(now + offset + 0.12);
+          }
         }
       } else {
         // Distant forest night owl / nocturnal call
@@ -501,7 +613,7 @@ export class SpatialAudioEngine {
         cg.gain.linearRampToValueAtTime(0.022, now + 0.06);
         cg.gain.exponentialRampToValueAtTime(0.0005, now + 0.34);
         osc.connect(cg);
-        cg.connect(this.sfxGain);
+        cg.connect(ambDest);
         osc.start(now);
         osc.stop(now + 0.36);
       }
@@ -671,7 +783,8 @@ export class SpatialAudioEngine {
   }
 
   public playToggleClick(): void {
-    if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') return;
+    const dest = this.uiGain ?? this.sfxGain;
+    if (!this.ctx || !dest || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
@@ -681,7 +794,7 @@ export class SpatialAudioEngine {
     g.gain.setValueAtTime(0.11, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
     osc.connect(g);
-    g.connect(this.sfxGain);
+    g.connect(dest);
     osc.start(now);
     osc.stop(now + 0.04);
   }
@@ -977,7 +1090,8 @@ export class SpatialAudioEngine {
   }
 
   public playHitMarker(headshot = false): void {
-    if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') return;
+    const dest = this.uiGain ?? this.sfxGain;
+    if (!this.ctx || !dest || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sine';
@@ -988,7 +1102,7 @@ export class SpatialAudioEngine {
     g.gain.setValueAtTime(0.15, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
     osc.connect(g);
-    g.connect(this.sfxGain);
+    g.connect(dest);
     osc.start(now);
     osc.stop(now + 0.06);
   }
@@ -1012,7 +1126,8 @@ export class SpatialAudioEngine {
   }
 
   public playPickup(): void {
-    if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') return;
+    const dest = this.uiGain ?? this.sfxGain;
+    if (!this.ctx || !dest || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
@@ -1022,9 +1137,44 @@ export class SpatialAudioEngine {
     g.gain.setValueAtTime(0.14, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     osc.connect(g);
-    g.connect(this.sfxGain);
+    g.connect(dest);
     osc.start(now);
     osc.stop(now + 0.17);
+  }
+
+  public playLockerOpen(pos?: THREE.Vector3): void {
+    if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dest = this.createSpatialDestination(pos);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.14);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.17);
+  }
+
+  public playClassAbility(): void {
+    const dest = this.uiGain ?? this.sfxGain;
+    if (!this.ctx || !dest || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    [440, 660, 880].forEach((freq, i) => {
+      const osc = this.ctx!.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.045);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.09, now + i * 0.045);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.045 + 0.14);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now + i * 0.045);
+      osc.stop(now + i * 0.045 + 0.15);
+    });
   }
 
   public playDoorToggle(pos?: THREE.Vector3): void {

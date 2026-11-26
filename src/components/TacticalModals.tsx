@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -73,13 +73,13 @@ export const SquadCommandModal: React.FC<SquadCommandModalProps> = ({
   onClose,
 }) => {
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/78 p-6">
-      <div className="relative w-full max-w-4xl border border-white/15 bg-[#0e1310] p-6 text-[#e5e8e3]">
-        <div className="flex items-center justify-between border-b border-white/10 pb-4">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/80 p-3 sm:p-6">
+      <div className="relative w-full max-w-4xl max-h-[92vh] overflow-y-auto border border-white/15 bg-[#0c120e] p-4 sm:p-6 text-[#e6ebe4]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div className="flex items-center gap-3">
-            <Users className="h-5 w-5 text-[#7be495]" />
+            <Users className="h-5 w-5 text-[#7be495] shrink-0" />
             <div>
-              <h2 className="font-display text-2xl font-bold tracking-wide text-white">
+              <h2 className="font-display text-xl sm:text-2xl font-bold tracking-wide text-white">
                 КОМАНДОВАНИЕ ОТРЯДОМ
               </h2>
               <p className="text-xs text-[#9aa596]">
@@ -89,7 +89,7 @@ export const SquadCommandModal: React.FC<SquadCommandModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="flex items-center gap-1.5 border border-white/15 px-3 py-1.5 text-xs hover:bg-white/10 transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 border border-white/15 bg-[#121914] px-3 py-1.5 text-xs hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
             <span>Закрыть [Tab]</span>
@@ -112,8 +112,8 @@ export const SquadCommandModal: React.FC<SquadCommandModalProps> = ({
                   }}
                   className={`flex items-start justify-between border p-3 text-left transition-colors cursor-pointer ${
                     active
-                      ? 'border-[#7be495]/60 bg-[#1a291f]'
-                      : 'border-white/10 bg-[#141a16] hover:border-white/25 hover:bg-[#1a221d]'
+                      ? 'border-[#7be495]/60 bg-[#17261c]'
+                      : 'border-white/10 bg-[#121914] hover:border-white/25 hover:bg-[#18211b]'
                   }`}
                 >
                   <div>
@@ -133,7 +133,7 @@ export const SquadCommandModal: React.FC<SquadCommandModalProps> = ({
               ЛИЧНЫЙ СОСТАВ ГРУППЫ
             </div>
             {hud.squad.map((m) => (
-              <div key={m.id} className="border border-white/10 bg-[#141a16] p-3">
+              <div key={m.id} className="border border-white/10 bg-[#121914] p-3">
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="text-sm font-semibold text-white">{m.callsign}</span>
@@ -179,24 +179,38 @@ export const TacticalMapModal: React.FC<TacticalMapModalProps> = ({
   onSetWaypoint,
   onClose,
 }) => {
+  const [mapSize, setMapSize] = useState(() =>
+    typeof window !== 'undefined'
+      ? Math.max(260, Math.min(520, window.innerWidth - 56, window.innerHeight - 160))
+      : 520
+  );
+
+  useEffect(() => {
+    const onResize = () => {
+      setMapSize(Math.max(260, Math.min(520, window.innerWidth - 56, window.innerHeight - 160)));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/82 p-6">
-      <div className="relative flex w-full max-w-5xl flex-col gap-4 border border-white/15 bg-[#0e1310] p-6 text-[#e5e8e3] md:flex-row">
-        <div className="shrink-0">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/84 p-3 sm:p-6">
+      <div className="relative flex w-full max-w-5xl max-h-[92vh] overflow-y-auto flex-col gap-4 border border-white/15 bg-[#0c120e] p-4 sm:p-6 text-[#e6ebe4] md:flex-row">
+        <div className="shrink-0 flex justify-center">
           <MinimapCanvas
             hud={hud}
-            size={520}
+            size={mapSize}
             fullMap
             onMapClick={(wx, wz) => {
               onSetWaypoint(wx, wz);
             }}
           />
         </div>
-        <div className="flex flex-1 flex-col justify-between">
+        <div className="flex flex-1 flex-col justify-between min-w-0">
           <div>
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
               <div>
-                <h2 className="font-display text-2xl font-bold tracking-wide text-white">
+                <h2 className="font-display text-xl sm:text-2xl font-bold tracking-wide text-white">
                   ТАКТИЧЕСКАЯ КАРТА
                 </h2>
                 <p className="text-xs text-[#9aa596]">
@@ -205,7 +219,7 @@ export const TacticalMapModal: React.FC<TacticalMapModalProps> = ({
               </div>
               <button
                 onClick={onClose}
-                className="border border-white/15 p-2 hover:bg-white/10 cursor-pointer"
+                className="border border-white/15 bg-[#121914] p-2 hover:bg-white/10 cursor-pointer shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -215,21 +229,23 @@ export const TacticalMapModal: React.FC<TacticalMapModalProps> = ({
               <div className="text-xs font-semibold tracking-wider text-[#9aa596]">
                 БОЕВЫЕ ЗАДАЧИ
               </div>
-              <div className="mt-2 flex flex-col gap-2 max-h-56 overflow-y-auto">
+              <div className="mt-2 flex flex-col gap-2 max-h-52 overflow-y-auto">
                 {hud.objectives.map((o, idx) => (
                   <div
                     key={o.id}
                     className={`border p-2.5 text-xs ${
                       o.completed
                         ? 'border-emerald-500/30 bg-emerald-950/20 text-[#8db98d]'
-                        : 'border-white/12 bg-[#151c18] text-white'
+                        : 'border-white/12 bg-[#131a15] text-white'
                     }`}
                   >
-                    <div className="flex items-center justify-between font-semibold">
+                    <div className="flex items-center justify-between font-semibold gap-2">
                       <span>
                         {idx + 1}. {o.title}
                       </span>
-                      <span>{o.completed ? 'Выполнено' : o.progressText ?? 'Активно'}</span>
+                      <span className="font-mono-tabular shrink-0">
+                        {o.completed ? 'Выполнено' : o.progressText ?? 'Активно'}
+                      </span>
                     </div>
                     <p className="mt-1 text-[#9aa596]">{o.description}</p>
                   </div>
@@ -239,7 +255,7 @@ export const TacticalMapModal: React.FC<TacticalMapModalProps> = ({
 
             <div className="mt-4 border-t border-white/10 pt-3 text-xs text-[#9aa596]">
               <div className="font-semibold text-[#cfd6cc] mb-2">УСЛОВНЫЕ ОБОЗНАЧЕНИЯ</div>
-              <div className="grid grid-cols-2 gap-y-1.5 gap-x-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-1.5 gap-x-2">
                 <div>Зелёный треугольник — Вы</div>
                 <div>Синие точки — Отряд и союзники</div>
                 <div>Красные ромбы — Цели</div>
@@ -256,7 +272,7 @@ export const TacticalMapModal: React.FC<TacticalMapModalProps> = ({
 
           <button
             onClick={onClose}
-            className="mt-4 w-full border border-white/15 bg-[#1b241e] py-2.5 text-sm font-semibold text-white hover:bg-[#253129] transition-colors cursor-pointer"
+            className="mt-4 w-full border border-white/15 bg-[#18211b] py-2.5 text-sm font-semibold text-white hover:bg-[#212d25] transition-colors cursor-pointer"
           >
             Вернуться в бой [M]
           </button>
@@ -288,8 +304,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onLeaveServer,
 }) => {
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/78 p-6">
-      <div className="relative w-full max-w-md border border-white/15 bg-[#0e1310] p-6 text-[#e5e8e3]">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 sm:p-6">
+      <div className="relative w-full max-w-md border border-white/15 bg-[#0c120e] p-5 sm:p-6 text-[#e6ebe4]">
         <div className="border-b border-white/10 pb-3">
           <div className="text-xs text-[#d9a441]">{missionTitle}</div>
           <h2 className="font-display text-3xl font-bold tracking-wide text-white">ПАУЗА</h2>
@@ -298,7 +314,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         <div className="mt-5 flex flex-col gap-2.5">
           <button
             onClick={onResume}
-            className="flex items-center justify-center gap-2 bg-[#4a6b48] py-3 text-sm font-semibold text-white hover:bg-[#587e55] transition-colors cursor-pointer"
+            className="flex items-center justify-center gap-2 bg-[#436541] border border-[#7be495]/45 py-3 text-sm font-semibold text-white hover:bg-[#527a4f] transition-colors cursor-pointer"
           >
             <Play className="h-4 w-4" />
             <span>{isMultiplayer ? 'Вернуться в бой' : 'Продолжить операцию'}</span>
@@ -306,7 +322,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           {!isMultiplayer && (
             <button
               onClick={onRestart}
-              className="flex items-center justify-center gap-2 border border-white/15 bg-[#161c18] py-2.5 text-sm font-medium text-white hover:bg-[#202822] transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-2 border border-white/15 bg-[#141b16] py-2.5 text-sm font-medium text-white hover:bg-[#1e2721] transition-colors cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
               <span>Начать заново</span>
@@ -315,7 +331,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           {onResetWorld && (
             <button
               onClick={onResetWorld}
-              className="flex items-center justify-center gap-2 border border-amber-500/35 bg-[#201b10] py-2.5 text-sm font-medium text-amber-200 hover:bg-[#2c2414] transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-2 border border-amber-500/35 bg-[#1f1a0f] py-2.5 text-sm font-medium text-amber-200 hover:bg-[#2c2414] transition-colors cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
               <span>Сбросить постройки и ландшафт</span>
@@ -323,7 +339,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           )}
           <button
             onClick={onOpenSettings}
-            className="flex items-center justify-center gap-2 border border-white/15 bg-[#161c18] py-2.5 text-sm font-medium text-white hover:bg-[#202822] transition-colors cursor-pointer"
+            className="flex items-center justify-center gap-2 border border-white/15 bg-[#141b16] py-2.5 text-sm font-medium text-white hover:bg-[#1e2721] transition-colors cursor-pointer"
           >
             <Shield className="h-4 w-4" />
             <span>Настройки</span>
@@ -331,7 +347,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           {isMultiplayer ? (
             <button
               onClick={onLeaveServer ?? onExitToMenu}
-              className="flex items-center justify-center gap-2 border border-red-500/30 bg-[#221313] py-2.5 text-sm font-medium text-red-200 hover:bg-[#311a1a] transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-2 border border-red-500/35 bg-[#221313] py-2.5 text-sm font-medium text-red-200 hover:bg-[#311a1a] transition-colors cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
               <span>Покинуть сервер</span>
@@ -339,7 +355,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           ) : (
             <button
               onClick={onExitToMenu}
-              className="flex items-center justify-center gap-2 border border-red-500/30 bg-[#221313] py-2.5 text-sm font-medium text-red-200 hover:bg-[#311a1a] transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-2 border border-red-500/35 bg-[#221313] py-2.5 text-sm font-medium text-red-200 hover:bg-[#311a1a] transition-colors cursor-pointer"
             >
               <Home className="h-4 w-4" />
               <span>Выйти в главное меню</span>
@@ -370,13 +386,13 @@ export const MultiplayerScoreboardModal: React.FC<MultiplayerScoreboardModalProp
   const bravoPlayers = players.filter((p) => p.team === 'bravo');
 
   const renderRows = (list: typeof players) => (
-    <div className="divide-y divide-white/8 border border-white/10 bg-[#121814]">
+    <div className="divide-y divide-white/8 border border-white/10 bg-[#121914]">
       <div className="grid grid-cols-12 px-3 py-2 text-[11px] font-semibold text-[#9aa596]">
         <span className="col-span-5">Позывной</span>
-        <span className="col-span-2 text-right">Убийства</span>
-        <span className="col-span-2 text-right">Смерти</span>
+        <span className="col-span-2 text-right">У</span>
+        <span className="col-span-2 text-right">С</span>
         <span className="col-span-2 text-right">Очки</span>
-        <span className="col-span-1 text-right">Пинг</span>
+        <span className="col-span-1 text-right">МС</span>
       </div>
       {list.length === 0 ? (
         <div className="px-3 py-4 text-center text-xs text-[#7f8a7d]">Нет участников</div>
@@ -391,21 +407,27 @@ export const MultiplayerScoreboardModal: React.FC<MultiplayerScoreboardModalProp
             <div className="col-span-5 flex items-center gap-1.5 truncate font-sans">
               {p.isHost && <Crown className="h-3.5 w-3.5 shrink-0 text-[#d9a441]" />}
               <span className="truncate font-semibold">{p.callsign}</span>
-              {!p.alive && <span className="text-[10px] text-[#eb5757]">· Выбыл</span>}
-              {p.voiceMuted ? (
-                <MicOff className="h-3 w-3 shrink-0 text-[#6d766b]" />
-              ) : (
-                <Mic
-                  className={`h-3 w-3 shrink-0 ${
-                    p.voiceSpeaking ? 'text-[#56ccf2]' : 'text-[#7be495]'
-                  }`}
-                />
+              {p.isBot && (
+                <span className="border border-white/15 bg-white/6 px-1 py-0.5 font-mono-tabular text-[9px] uppercase text-[#9aa596]">
+                  ИИ
+                </span>
               )}
+              {!p.alive && <span className="text-[10px] text-[#eb5757]">· Выбыл</span>}
+              {!p.isBot &&
+                (p.voiceMuted ? (
+                  <MicOff className="h-3 w-3 shrink-0 text-[#6d766b]" />
+                ) : (
+                  <Mic
+                    className={`h-3 w-3 shrink-0 ${
+                      p.voiceSpeaking ? 'text-[#56ccf2]' : 'text-[#7be495]'
+                    }`}
+                  />
+                ))}
             </div>
             <span className="col-span-2 text-right">{p.kills}</span>
             <span className="col-span-2 text-right">{p.deaths}</span>
             <span className="col-span-2 text-right font-semibold text-[#d9a441]">{p.score}</span>
-            <span className="col-span-1 text-right text-[#8d9689]">{p.ping}</span>
+            <span className="col-span-1 text-right text-[#8d9689]">{p.isBot ? '—' : p.ping}</span>
           </div>
         ))
       )}
@@ -413,9 +435,9 @@ export const MultiplayerScoreboardModal: React.FC<MultiplayerScoreboardModalProp
   );
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/80 p-6">
-      <div className="relative w-full max-w-4xl border border-white/15 bg-[#0e1310] p-6 text-[#e5e8e3]">
-        <div className="flex items-center justify-between border-b border-white/10 pb-4">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/82 p-3 sm:p-6">
+      <div className="relative w-full max-w-4xl max-h-[92vh] overflow-y-auto border border-white/15 bg-[#0c120e] p-4 sm:p-6 text-[#e6ebe4]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-4">
           <div>
             <div className="text-xs font-mono-tabular text-[#56ccf2]">
               {modeMeta?.name ?? 'Сетевой матч'} · {hud.mpRoomName ?? hud.missionTitle}
@@ -426,7 +448,7 @@ export const MultiplayerScoreboardModal: React.FC<MultiplayerScoreboardModalProp
           </div>
           <button
             onClick={onClose}
-            className="flex items-center gap-1.5 border border-white/15 px-3 py-1.5 text-xs hover:bg-white/10 transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 border border-white/15 bg-[#121914] px-3 py-1.5 text-xs hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
             <span>Закрыть [Tab]</span>
@@ -482,17 +504,17 @@ export const MultiplayerOutcomeModal: React.FC<MultiplayerOutcomeModalProps> = (
       : `ПОБЕДИТЕЛЬ: ${result.winnerTeam}`;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/85 p-6">
-      <div className="relative w-full max-w-2xl border border-white/15 bg-[#0f1411] p-7 text-[#e5e8e3]">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/85 p-3 sm:p-6">
+      <div className="relative w-full max-w-2xl max-h-[92vh] overflow-y-auto border border-white/15 bg-[#0c120e] p-5 sm:p-7 text-[#e6ebe4]">
         <div className="text-xs font-mono-tabular text-[#56ccf2]">
           {result.room.name} · Счёт {result.room.teamScores.alpha} : {result.room.teamScores.bravo}
         </div>
-        <h2 className="mt-1 font-display text-3xl font-bold tracking-wide text-[#7be495]">
+        <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-wide text-[#7be495]">
           {winnerLabel}
         </h2>
         <p className="mt-1 text-sm text-[#adb5a9]">{result.reason}</p>
 
-        <div className="mt-5 max-h-60 overflow-y-auto border border-white/10 bg-[#121814] divide-y divide-white/8">
+        <div className="mt-5 max-h-60 overflow-y-auto border border-white/10 bg-[#121914] divide-y divide-white/8">
           <div className="grid grid-cols-12 px-3 py-2 text-[11px] font-semibold text-[#9aa596]">
             <span className="col-span-5">Боец</span>
             <span className="col-span-3">Команда</span>
@@ -506,7 +528,14 @@ export const MultiplayerOutcomeModal: React.FC<MultiplayerOutcomeModalProps> = (
                 p.id === myPlayerId ? 'bg-[#1a2920] text-white' : 'text-[#cfd6cc]'
               }`}
             >
-              <span className="col-span-5 truncate font-sans font-semibold">{p.callsign}</span>
+              <span className="col-span-5 flex items-center gap-1.5 truncate font-sans font-semibold">
+                <span className="truncate">{p.callsign}</span>
+                {p.isBot && (
+                  <span className="border border-white/15 bg-white/6 px-1 py-0.5 font-mono-tabular text-[9px] uppercase text-[#9aa596]">
+                    ИИ
+                  </span>
+                )}
+              </span>
               <span
                 className={`col-span-3 ${
                   p.team === 'alpha' ? 'text-[#7be495]' : 'text-[#eb5757]'
@@ -525,7 +554,7 @@ export const MultiplayerOutcomeModal: React.FC<MultiplayerOutcomeModalProps> = (
         <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <button
             onClick={onReturnToLobby}
-            className="flex items-center justify-center gap-2 bg-[#4a6b48] py-3 text-sm font-semibold text-white hover:bg-[#587e55] transition-colors cursor-pointer"
+            className="flex items-center justify-center gap-2 bg-[#436541] border border-[#7be495]/45 py-3 text-sm font-semibold text-white hover:bg-[#527a4f] transition-colors cursor-pointer"
           >
             <Users className="h-4 w-4" />
             <span>Вернуться в лобби</span>
@@ -582,13 +611,13 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/85 p-6">
-      <div className="relative w-full max-w-xl border border-white/15 bg-[#0f1411] p-7 text-[#e5e8e3]">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/85 p-3 sm:p-6">
+      <div className="relative w-full max-w-xl max-h-[92vh] overflow-y-auto border border-white/15 bg-[#0c120e] p-5 sm:p-7 text-[#e6ebe4]">
         <div className="text-xs font-mono-tabular text-[#9aa596]">
           {modeMeta?.name ?? 'Операция'} · {outcome.title}
         </div>
         <h2
-          className={`mt-1 font-display text-4xl font-bold tracking-wide ${
+          className={`mt-1 font-display text-3xl sm:text-4xl font-bold tracking-wide ${
             isWin ? 'text-[#7be495]' : 'text-[#eb5757]'
           }`}
         >
@@ -600,7 +629,7 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
             : outcome.reason ?? 'Подразделение потеряло боеспособность.'}
         </p>
 
-        <div className="mt-5 grid grid-cols-2 gap-3 border-y border-white/10 py-4 font-mono-tabular text-xs">
+        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3 border-y border-white/10 py-4 font-mono-tabular text-xs">
           <div className="flex justify-between">
             <span className="text-[#9aa596]">Время:</span>
             <span className="text-white font-semibold">{formatDuration(outcome.time)}</span>
@@ -632,7 +661,7 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
         </div>
 
         {outcome.summary && (
-          <div className="mt-4 border border-white/12 bg-[#131a15] p-3.5 text-xs">
+          <div className="mt-4 border border-white/12 bg-[#121914] p-3.5 text-xs">
             <div className="flex items-center justify-between font-mono-tabular">
               <span className="text-[#cfd6cc]">Получено боевого опыта:</span>
               <span className="text-sm font-bold text-[#d9a441]">
@@ -667,7 +696,7 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
           {isWin && hasNext && (
             <button
               onClick={onNextMission}
-              className="flex items-center justify-center gap-2 bg-[#4a6b48] py-3 text-sm font-semibold text-white hover:bg-[#587e55] transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-2 bg-[#436541] border border-[#7be495]/45 py-3 text-sm font-semibold text-white hover:bg-[#527a4f] transition-colors cursor-pointer"
             >
               <span>Следующая миссия: {MISSIONS[outcome.missionIndex + 1].title}</span>
               <ArrowRight className="h-4 w-4" />
@@ -675,7 +704,7 @@ export const OutcomeModal: React.FC<OutcomeModalProps> = ({
           )}
           <button
             onClick={onRetry}
-            className="flex items-center justify-center gap-2 border border-white/15 bg-[#18201b] py-2.5 text-sm font-medium text-white hover:bg-[#222d26] transition-colors cursor-pointer"
+            className="flex items-center justify-center gap-2 border border-white/15 bg-[#161e18] py-2.5 text-sm font-medium text-white hover:bg-[#1f2922] transition-colors cursor-pointer"
           >
             <RotateCcw className="h-4 w-4" />
             <span>{isWin ? 'Повторить операцию' : 'Начать заново'}</span>

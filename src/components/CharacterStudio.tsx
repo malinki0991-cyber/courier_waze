@@ -673,11 +673,11 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
   };
 
   return (
-    <div className="flex h-full w-full max-w-[1440px] flex-col gap-3 border border-white/15 bg-[#0b100d]/96 p-4">
+    <div className="flex h-full w-full max-w-[1440px] flex-col gap-3 border border-white/15 bg-[#0c120e]/95 p-3 sm:p-4">
       {/* MAIN 3-COLUMN STUDIO AREA */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
         {/* LEFT COLUMN: CUSTOMIZATION CATEGORIES & CONTROLS */}
-        <div className="lg:col-span-4 xl:col-span-3 flex min-h-0 flex-col border border-white/12 bg-[#101612]">
+        <div className="lg:col-span-4 xl:col-span-3 flex min-h-[280px] lg:min-h-0 flex-col border border-white/12 bg-[#101612]">
           <div className="border-b border-white/10 p-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1105,7 +1105,7 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
         </div>
 
         {/* CENTER COLUMN: 3D STUDIO VIEWPORT */}
-        <div className="lg:col-span-5 xl:col-span-6 relative flex min-h-[430px] flex-col border border-white/15 bg-[#0a0f0c]">
+        <div className="lg:col-span-5 xl:col-span-6 relative flex min-h-[320px] sm:min-h-[420px] flex-col border border-white/15 bg-[#0a0f0c]">
           {/* Camera Angle & Zoom Controls Strip */}
           <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0e1411] px-3 py-2">
             <div className="flex flex-wrap items-center gap-1">
@@ -1298,7 +1298,7 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
       </div>
 
       {/* BOTTOM ACTION BAR: PRESET NAME, SAVE, RESET, CONFIRM */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/12 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 border-t border-white/12 pt-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center border border-white/15 bg-[#121814]">
             <span className="px-2.5 text-[11px] text-[#8d9689]">Комплект</span>
@@ -1307,7 +1307,7 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
               maxLength={28}
               value={draft.name}
               onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
-              className="w-44 bg-transparent px-2 py-1.5 text-xs text-white focus:outline-none"
+              className="w-32 sm:w-44 bg-transparent px-2 py-1.5 text-xs text-white focus:outline-none"
             />
           </div>
 

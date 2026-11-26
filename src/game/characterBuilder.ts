@@ -39,12 +39,46 @@ export interface BuiltSoldierRig {
   muzzleFlash: THREE.Mesh;
   hitMeshes: THREE.Mesh[];
   headMesh: THREE.Mesh;
+  lodDetails: THREE.Object3D[];
+  shadowMeshes: THREE.Mesh[];
   studioAnim?: StudioAnimationController;
   disposeResources: () => void;
 }
 
+const headGeoCache = new Map<string, THREE.BufferGeometry>();
+const torsoGeoCache = new Map<string, THREE.BufferGeometry>();
+const limbGeoCache = new Map<string, THREE.BufferGeometry>();
+let sharedBootGeos: { upper: THREE.BufferGeometry; sole: THREE.BufferGeometry } | null = null;
+let sharedPalmGeo: THREE.BufferGeometry | null = null;
+const fingerCapsuleCache = new Map<string, THREE.BufferGeometry>();
+
+export function applySoldierRigLOD(
+  rig: { lodDetails?: THREE.Object3D[]; shadowMeshes?: THREE.Mesh[]; lastLodDetail?: boolean; lastLodShadow?: boolean },
+  distSq: number,
+  detailDistSq: number,
+  shadowDistSq: number
+): void {
+  const showDetail = distSq <= detailDistSq;
+  if (rig.lodDetails && rig.lastLodDetail !== showDetail) {
+    rig.lastLodDetail = showDetail;
+    for (let i = 0; i < rig.lodDetails.length; i++) {
+      rig.lodDetails[i].visible = showDetail;
+    }
+  }
+  const castSh = shadowDistSq > 0 && distSq <= shadowDistSq;
+  if (rig.shadowMeshes && rig.lastLodShadow !== castSh) {
+    rig.lastLodShadow = castSh;
+    for (let i = 0; i < rig.shadowMeshes.length; i++) {
+      rig.shadowMeshes[i].castShadow = castSh;
+    }
+  }
+}
+
 function sculptHumanHeadGeometry(faceType: CharacterCustomization['faceType']): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(0.114, 28, 22);
+  const cached = headGeoCache.get(faceType);
+  if (cached) return cached;
+
+  const geo = new THREE.SphereGeometry(0.114, 24, 18);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const v = new THREE.Vector3();
 
@@ -90,6 +124,8 @@ function sculptHumanHeadGeometry(faceType: CharacterCustomization['faceType']): 
     pos.setXYZ(i, v.x, v.y, v.z);
   }
   geo.computeVertexNormals();
+  geo.userData.sharedResource = true;
+  headGeoCache.set(faceType, geo);
   return geo;
 }
 
@@ -98,6 +134,10 @@ function sculptTorsoGeometry(
   depthScale: number,
   topStyle: CharacterCustomization['top']
 ): THREE.BufferGeometry {
+  const key = `${widthScale.toFixed(2)}:${depthScale.toFixed(2)}:${topStyle}`;
+  const cached = torsoGeoCache.get(key);
+  if (cached) return cached;
+
   const bulk = topStyle === 'hooded_anorak' ? 1.07 : topStyle === 'field_jacket' ? 1.04 : topStyle === 'tactical_tshirt' ? 0.97 : 1.0;
   const pts: THREE.Vector2[] = [
     new THREE.Vector2(0.01, 0.0),
@@ -110,7 +150,7 @@ function sculptTorsoGeometry(
     new THREE.Vector2(0.088 * bulk, 0.56),              // collar base
     new THREE.Vector2(0.01, 0.565),
   ];
-  const geo = new THREE.LatheGeometry(pts, 20);
+  const geo = new THREE.LatheGeometry(pts, 16);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const v = new THREE.Vector3();
 
@@ -135,17 +175,27 @@ function sculptTorsoGeometry(
     pos.setXYZ(i, v.x, v.y, v.z);
   }
   geo.computeVertexNormals();
+  geo.userData.sharedResource = true;
+  torsoGeoCache.set(key, geo);
   return geo;
 }
 
-function makeLatheLimb(radii: [number, number][], segs = 14): THREE.BufferGeometry {
+function makeLatheLimb(radii: [number, number][], segs = 12): THREE.BufferGeometry {
+  const key = `${segs}:${radii.map(([r, y]) => `${r.toFixed(3)},${y.toFixed(2)}`).join('|')}`;
+  const cached = limbGeoCache.get(key);
+  if (cached) return cached;
+
   const pts = radii.map(([r, y]) => new THREE.Vector2(r, y));
   const geo = new THREE.LatheGeometry(pts, segs);
   geo.computeVertexNormals();
+  geo.userData.sharedResource = true;
+  limbGeoCache.set(key, geo);
   return geo;
 }
 
 function makeBootGeometry(): { upper: THREE.BufferGeometry; sole: THREE.BufferGeometry } {
+  if (sharedBootGeos) return sharedBootGeos;
+
   // Sole profile in XY then extruded along Y (after rotation)
   const soleShape = new THREE.Shape();
   soleShape.moveTo(-0.056, -0.075);
@@ -162,6 +212,7 @@ function makeBootGeometry(): { upper: THREE.BufferGeometry; sole: THREE.BufferGe
     bevelThickness: 0.005,
   });
   sole.rotateX(Math.PI / 2);
+  sole.userData.sharedResource = true;
 
   const upperShape = new THREE.Shape();
   upperShape.moveTo(-0.05, -0.068);
@@ -173,13 +224,15 @@ function makeBootGeometry(): { upper: THREE.BufferGeometry; sole: THREE.BufferGe
   const upper = new THREE.ExtrudeGeometry(upperShape, {
     depth: 0.078,
     bevelEnabled: true,
-    bevelSegments: 3,
+    bevelSegments: 2,
     bevelSize: 0.008,
     bevelThickness: 0.012,
   });
   upper.rotateX(Math.PI / 2);
+  upper.userData.sharedResource = true;
 
-  return { upper, sole };
+  sharedBootGeos = { upper, sole };
+  return sharedBootGeos;
 }
 
 function makeBeveledPlateGeometry(w: number, h: number, d: number, bevel = 0.01): THREE.BufferGeometry {
@@ -223,13 +276,25 @@ function makeCurvedBrimGeometry(innerR: number, outerR: number, arc = Math.PI * 
   return geo;
 }
 
+function getCachedFingerCapsule(r: number, len: number): THREE.BufferGeometry {
+  const key = `${r.toFixed(4)}:${len.toFixed(4)}`;
+  let g = fingerCapsuleCache.get(key);
+  if (!g) {
+    g = new THREE.CapsuleGeometry(r, len, 3, 5);
+    g.userData.sharedResource = true;
+    fingerCapsuleCache.set(key, g);
+  }
+  return g;
+}
+
 function buildArticulatedHand(
   side: -1 | 1,
   skinMat: THREE.Material,
   gloveMat: THREE.Material,
   knuckleMat: THREE.Material,
   glovesStyle: CharacterCustomization['gloves'],
-  fingerCurl = 0.95
+  fingerCurl = 0.95,
+  lodDetails?: THREE.Object3D[]
 ): THREE.Group {
   const hand = new THREE.Group();
   const hasGloves = glovesStyle !== 'none';
@@ -237,34 +302,37 @@ function buildArticulatedHand(
   const palmMat = hasGloves ? gloveMat : skinMat;
   const fingerTipMat = !hasGloves || fingerless ? skinMat : gloveMat;
 
-  // Sculpted beveled palm
-  const palmShape = new THREE.Shape();
-  palmShape.moveTo(-0.032, -0.042);
-  palmShape.lineTo(0.032, -0.042);
-  palmShape.lineTo(0.035, 0.032);
-  palmShape.lineTo(-0.035, 0.032);
-  palmShape.closePath();
-  const palmGeo = new THREE.ExtrudeGeometry(palmShape, {
-    depth: 0.022,
-    bevelEnabled: true,
-    bevelSegments: 2,
-    bevelSize: 0.005,
-    bevelThickness: 0.005,
-  });
-  palmGeo.center();
-  palmGeo.rotateX(Math.PI / 2);
+  // Sculpted beveled palm (cached shared geometry)
+  if (!sharedPalmGeo) {
+    const palmShape = new THREE.Shape();
+    palmShape.moveTo(-0.032, -0.042);
+    palmShape.lineTo(0.032, -0.042);
+    palmShape.lineTo(0.035, 0.032);
+    palmShape.lineTo(-0.035, 0.032);
+    palmShape.closePath();
+    sharedPalmGeo = new THREE.ExtrudeGeometry(palmShape, {
+      depth: 0.022,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      bevelSize: 0.005,
+      bevelThickness: 0.005,
+    });
+    sharedPalmGeo.center();
+    sharedPalmGeo.rotateX(Math.PI / 2);
+    sharedPalmGeo.userData.sharedResource = true;
+  }
 
-  const palm = new THREE.Mesh(palmGeo, palmMat);
-  palm.castShadow = true;
+  const palm = new THREE.Mesh(sharedPalmGeo, palmMat);
   hand.add(palm);
 
+  const fingerGroup = new THREE.Group();
   if (glovesStyle === 'armored_knuckle' || glovesStyle === 'tactical_full') {
     const knuckle = new THREE.Mesh(
       new THREE.BoxGeometry(0.068, 0.015, 0.022),
       knuckleMat
     );
     knuckle.position.set(0, 0.014, 0.022);
-    hand.add(knuckle);
+    fingerGroup.add(knuckle);
   }
 
   // Four articulated fingers (proximal + distal phalanx)
@@ -272,25 +340,28 @@ function buildArticulatedHand(
   for (let i = 0; i < 4; i++) {
     const fx = (-0.024 + i * 0.016) * -side;
     const proxLen = fingerLens[i];
-    const proxGeo = new THREE.CapsuleGeometry(0.0062, proxLen * 0.55, 4, 6);
+    const proxGeo = getCachedFingerCapsule(0.0062, proxLen * 0.55);
     const prox = new THREE.Mesh(proxGeo, hasGloves ? gloveMat : skinMat);
     prox.position.set(fx, -0.005, 0.048);
     prox.rotation.x = Math.PI / 2 - fingerCurl * 0.48;
-    hand.add(prox);
+    fingerGroup.add(prox);
 
-    const distGeo = new THREE.CapsuleGeometry(0.0054, proxLen * 0.45, 4, 6);
+    const distGeo = getCachedFingerCapsule(0.0054, proxLen * 0.45);
     const dist = new THREE.Mesh(distGeo, fingerTipMat);
     dist.position.set(fx, -0.019 * fingerCurl, 0.066);
     dist.rotation.x = Math.PI / 2 - fingerCurl * 1.08;
-    hand.add(dist);
+    fingerGroup.add(dist);
   }
 
   // Articulated thumb
-  const thumbGeo = new THREE.CapsuleGeometry(0.0072, 0.028, 4, 6);
+  const thumbGeo = getCachedFingerCapsule(0.0072, 0.028);
   const thumb = new THREE.Mesh(thumbGeo, fingerTipMat);
   thumb.position.set(-side * 0.038, -0.004, 0.026);
   thumb.rotation.set(Math.PI / 2 - 0.55, 0, side * 0.45);
-  hand.add(thumb);
+  fingerGroup.add(thumb);
+
+  hand.add(fingerGroup);
+  if (lodDetails) lodDetails.push(fingerGroup);
 
   return hand;
 }
@@ -759,6 +830,8 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
   const root = new THREE.Group();
   root.name = 'root';
   const hitMeshes: THREE.Mesh[] = [];
+  const lodDetails: THREE.Object3D[] = [];
+  const shadowMeshes: THREE.Mesh[] = [];
 
   // ── LEGS & BOOTS ───────────────────────────────────────────────
   const { upper: bootUpperGeo, sole: bootSoleGeo } = makeBootGeometry();
@@ -792,6 +865,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     thigh.receiveShadow = true;
     leg.add(thigh);
     hitMeshes.push(thigh);
+    shadowMeshes.push(thigh);
 
     // Cargo pocket details on BDU / Crye / Heavy pants
     if (c.pants === 'bdu_cargo' || c.pants === 'crye_kneepad' || c.pants === 'heavy_assault') {
@@ -801,6 +875,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
       );
       cargoPocket.position.set(side * 0.082 * limbScale * pantsBulk, -0.23, 0.008);
       leg.add(cargoPocket);
+      lodDetails.push(cargoPocket);
     }
 
     if (c.pants === 'heavy_assault') {
@@ -811,6 +886,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
       thighPlate.position.set(side * 0.03, -0.21, 0.072 * limbScale * pantsBulk);
       thighPlate.rotation.y = side * 0.35;
       leg.add(thighPlate);
+      lodDetails.push(thighPlate);
     }
 
     // Leg holster & thigh pouch rig (on right leg)
@@ -830,6 +906,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
       strap.rotation.x = Math.PI / 2;
       strap.position.set(0, -0.22, 0);
       leg.add(holsterPlate, pistolGrip, strap);
+      lodDetails.push(holsterPlate, pistolGrip, strap);
     }
 
     const knee = new THREE.Group();
@@ -855,6 +932,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
         kneeStrap.rotation.x = Math.PI / 2;
         kneeStrap.position.set(0, -0.015, 0);
         knee.add(kneeStrap);
+        lodDetails.push(kneeStrap);
       }
     }
 
@@ -863,26 +941,26 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     shin.receiveShadow = true;
     knee.add(shin);
     hitMeshes.push(shin);
+    shadowMeshes.push(shin);
 
     // Boot assembly (sole + contoured upper + high collar)
     const bootY = c.boots === 'alpine_high' ? -0.35 : -0.365;
     const bootUpper = new THREE.Mesh(bootUpperGeo, bootMat);
     bootUpper.position.set(0, bootY + 0.03, 0.02);
-    bootUpper.castShadow = true;
     const bootSole = new THREE.Mesh(bootSoleGeo, darkPolymerMat);
     bootSole.position.set(0, bootY - 0.055, 0.02);
-    bootSole.castShadow = true;
     const bootCollar = new THREE.Mesh(
       new THREE.CylinderGeometry(
         0.058 * limbScale,
         0.054 * limbScale,
         c.boots === 'assault_light' ? 0.075 : 0.125,
-        12
+        10
       ),
       bootMat
     );
     bootCollar.position.set(0, bootY + 0.052, 0.0);
     knee.add(bootUpper, bootSole, bootCollar);
+    lodDetails.push(bootCollar);
 
     return { leg, knee };
   };
@@ -931,7 +1009,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
   torso.add(chest);
   hitMeshes.push(chest);
 
-  // Collar / Hood details based on Top Style
+  // Collar / Hood & Shoulder Seam details based on Top Style
   const topThickness =
     c.top === 'hooded_anorak' ? 0.016 : c.top === 'field_jacket' ? 0.01 : 0.002;
   if (c.top === 'field_jacket' || c.top === 'combat_shirt') {
@@ -949,6 +1027,19 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     hoodRoll.rotation.set(Math.PI * 0.42, 0, Math.PI * 0.78);
     hoodRoll.position.set(0, 0.56, -0.055);
     torso.add(hoodRoll);
+  }
+
+  // Folded jacket chest pockets when vest isn't covering chest
+  if (c.vest === 'none' && (c.top === 'field_jacket' || c.top === 'hooded_anorak')) {
+    for (const sx of [-1, 1]) {
+      const pocket = new THREE.Mesh(
+        makeBeveledPlateGeometry(0.085, 0.105, 0.018, 0.004),
+        uniformMat
+      );
+      pocket.position.set(sx * 0.092 * widthScale, 0.39, 0.142 * depthScale + topThickness);
+      torso.add(pocket);
+      lodDetails.push(pocket);
+    }
   }
 
   // Anatomical Neck
@@ -1205,6 +1296,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     const ptt = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.056, 0.025), darkPolymerMat);
     ptt.position.set(-0.115 * widthScale, 0.50, vestFrontSurfaceZ + 0.008);
     torso.add(ptt);
+    lodDetails.push(ptt);
   } else if (c.radio === 'prc152_whip') {
     const radioBody = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.145, 0.036), darkPolymerMat);
     radioBody.position.set(0.145 * widthScale, 0.38, vestFrontSurfaceZ + 0.01);
@@ -1212,6 +1304,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     whip.position.set(0.155 * widthScale, 0.61, vestFrontSurfaceZ);
     whip.rotation.z = -0.15;
     torso.add(radioBody, whip);
+    lodDetails.push(radioBody, whip);
   }
 
   if (c.accessory === 'carabiner_kit') {
@@ -1221,6 +1314,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     );
     carabiner.position.set(0.08 * widthScale, 0.44, vestFrontSurfaceZ + 0.018);
     torso.add(carabiner);
+    lodDetails.push(carabiner);
   }
 
   // ── HEAD, FACE, HAIR, HEADWEAR, HELMET, BALACLAVA, EYEWEAR, HEADSET ──
@@ -1237,19 +1331,27 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
   headMesh.castShadow = true;
   head.add(headMesh);
   hitMeshes.push(headMesh);
+  shadowMeshes.push(headMesh);
 
-  // Sculpted 3D nose bridge + tip
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.042, 8), skinMat);
-  nose.rotation.x = Math.PI * 0.32;
-  nose.position.set(0, 0.115, 0.128);
-  head.add(nose);
+  // Anatomical nose bridge & ears (hidden cleanly when covered by full balaclava / Altyn / over-ear headset)
+  if (c.balaclava !== 'full_balaclava' && c.helmet !== 'altyn') {
+    const noseBridge = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.036, 0.02), skinMat);
+    noseBridge.position.set(0, 0.12, 0.12);
+    noseBridge.rotation.x = -0.22;
+    const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 6), skinMat);
+    noseTip.scale.set(1.05, 0.85, 1.12);
+    noseTip.position.set(0, 0.105, 0.128);
+    head.add(noseBridge, noseTip);
 
-  // Left & Right sculpted ears
-  for (const side of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), skinMat);
-    ear.scale.set(0.45, 1.15, 0.72);
-    ear.position.set(side * 0.112, 0.115, -0.002);
-    head.add(ear);
+    if (c.headset !== 'comtac_overear' && c.headset !== 'squad_headset') {
+      for (const side of [-1, 1]) {
+        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), skinMat);
+        ear.scale.set(0.42, 1.12, 0.72);
+        ear.rotation.z = side * -0.14;
+        ear.position.set(side * 0.112, 0.116, -0.002);
+        head.add(ear);
+      }
+    }
   }
 
   // 3D Beard Volume when facialDetail === 'beard' and not hidden by full balaclava
@@ -1354,6 +1456,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     dome.castShadow = true;
     head.add(dome);
     hitMeshes.push(dome);
+    shadowMeshes.push(dome);
 
     // Side ARC rails on FAST / MICH
     if (c.helmet === 'fast_nvg' || c.helmet === 'mich_tac') {
@@ -1361,6 +1464,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
         const rail = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.024, 0.145), darkPolymerMat);
         rail.position.set(side * (helmetRadius - 0.002), 0.152, 0.012);
         head.add(rail);
+        lodDetails.push(rail);
       }
     }
 
@@ -1368,6 +1472,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.052, 0.024), gunMetalMat);
     shroud.position.set(0, 0.205, helmetRadius * 1.01);
     head.add(shroud);
+    lodDetails.push(shroud);
 
     // Dual NVG arm if fast_nvg (and not overridden by panoramic GPNVG)
     if (c.helmet === 'fast_nvg' && c.eyewear !== 'nvg_gpnvg') {
@@ -1565,13 +1670,14 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
   lUpper.rotation.x = -0.34;
   lUpper.castShadow = true;
   leftArm.add(lUpper);
+  shadowMeshes.push(lUpper);
 
   // Team IFF Armband
   const iffMat = new THREE.MeshStandardMaterial({
     color: options.teamAccentHex ?? (isAlly ? 0x58984c : 0x99352f),
     roughness: 0.65,
   });
-  const lBand = new THREE.Mesh(new THREE.CylinderGeometry(0.06 * limbScale, 0.06 * limbScale, 0.055, 12), iffMat);
+  const lBand = new THREE.Mesh(new THREE.CylinderGeometry(0.06 * limbScale, 0.06 * limbScale, 0.055, 10), iffMat);
   lBand.position.set(0, -0.09, 0.048);
   lBand.rotation.x = -0.34;
   leftArm.add(lBand);
@@ -1584,11 +1690,24 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
   lForearm.rotation.x = Math.PI / 2 - 0.3;
   lForearm.castShadow = true;
   leftElbow.add(lForearm);
+  shadowMeshes.push(lForearm);
 
-  const lHand = buildArticulatedHand(-1, skinMat, gloveMat, darkPolymerMat, c.gloves, 1.0);
-  lHand.position.set(0.088, 0.015, 0.255);
-  lHand.rotation.set(0.1, 0.25, 0.2);
+  const lHand = buildArticulatedHand(-1, skinMat, gloveMat, darkPolymerMat, c.gloves, 1.0, lodDetails);
+  lHand.position.set(0.068, 0.015, 0.256);
+  lHand.rotation.set(0.08, 0.32, 0.24);
   leftElbow.add(lHand);
+
+  // Tactical sleeve cuff trim (hidden when t-shirt)
+  if (c.top !== 'tactical_tshirt') {
+    const lCuff = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.038 * limbScale, 0.038 * limbScale, 0.028, 10),
+      gearAccentMat
+    );
+    lCuff.rotation.x = Math.PI / 2 - 0.3;
+    lCuff.position.set(0.062, 0.008, 0.195);
+    leftElbow.add(lCuff);
+    lodDetails.push(lCuff);
+  }
 
   if (c.accessory === 'tactical_watch') {
     const watch = new THREE.Mesh(
@@ -1601,6 +1720,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     );
     watch.position.set(0.072, 0.025, 0.195);
     leftElbow.add(watch);
+    lodDetails.push(watch);
   }
 
   leftArm.add(leftElbow);
@@ -1611,7 +1731,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
   rightArm.position.set(0.228 * widthScale, 0.525, 0);
 
   const rDeltoid = new THREE.Mesh(
-    new THREE.SphereGeometry(0.062 * limbScale, 12, 10),
+    new THREE.SphereGeometry(0.062 * limbScale, 10, 8),
     c.vest === 'heavy_jugg' ? gearMat : upperSleeveMat
   );
   rDeltoid.scale.set(0.95, 1.15, 1.0);
@@ -1624,6 +1744,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     );
     patch.position.set(0.062 * limbScale, -0.055, 0.02);
     rightArm.add(patch);
+    lodDetails.push(patch);
   }
 
   const rUpper = new THREE.Mesh(upperArmGeo, upperSleeveMat);
@@ -1631,6 +1752,7 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
   rUpper.rotation.x = -0.38;
   rUpper.castShadow = true;
   rightArm.add(rUpper);
+  shadowMeshes.push(rUpper);
 
   const rightElbow = new THREE.Group();
   rightElbow.name = 'rightElbow';
@@ -1640,10 +1762,32 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
   rForearm.rotation.x = Math.PI / 2 - 0.34;
   rForearm.castShadow = true;
   rightElbow.add(rForearm);
+  shadowMeshes.push(rForearm);
 
-  const rHand = buildArticulatedHand(1, skinMat, gloveMat, darkPolymerMat, c.gloves, 1.1);
+  const rHand = buildArticulatedHand(1, skinMat, gloveMat, darkPolymerMat, c.gloves, 1.1, lodDetails);
   rHand.position.set(-0.072, 0.012, 0.22);
   rightElbow.add(rHand);
+
+  if (c.top !== 'tactical_tshirt') {
+    const rCuff = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.038 * limbScale, 0.038 * limbScale, 0.028, 10),
+      gearAccentMat
+    );
+    rCuff.rotation.x = Math.PI / 2 - 0.34;
+    rCuff.position.set(-0.056, 0.006, 0.175);
+    rightElbow.add(rCuff);
+    lodDetails.push(rCuff);
+  }
+
+  // Diagonal tactical sling strap across torso
+  const slingStrap = new THREE.Mesh(
+    new THREE.BoxGeometry(0.032, 0.44, 0.014),
+    darkPolymerMat
+  );
+  slingStrap.position.set(0.01 * widthScale, 0.36, vestFrontSurfaceZ + 0.022);
+  slingStrap.rotation.z = -0.62;
+  torso.add(slingStrap);
+  lodDetails.push(slingStrap);
 
   // Rifle in hands
   const { rifleGroup, barrelLen } = buildWeaponMesh(
@@ -1729,11 +1873,13 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     texBundle.dispose();
     root.traverse((obj) => {
       const m = obj as THREE.Mesh;
-      if (m.geometry) m.geometry.dispose();
+      if (m.geometry && !m.geometry.userData?.sharedResource) m.geometry.dispose();
       if (m.material) {
         if (Array.isArray(m.material)) {
-          m.material.forEach((mat) => mat.dispose());
-        } else {
+          m.material.forEach((mat) => {
+            if (!mat.userData?.sharedResource) mat.dispose();
+          });
+        } else if (!m.material.userData?.sharedResource) {
           m.material.dispose();
         }
       }
@@ -1756,6 +1902,8 @@ export function buildDetailedSoldierRig(options: DetailedSoldierOptions): BuiltS
     muzzleFlash,
     hitMeshes,
     headMesh,
+    lodDetails,
+    shadowMeshes,
     studioAnim,
     disposeResources,
   };

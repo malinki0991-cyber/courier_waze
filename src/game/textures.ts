@@ -15,7 +15,10 @@ export interface GameTextureSet {
   bark: THREE.CanvasTexture;
   barkNormal: THREE.CanvasTexture;
   birchBark: THREE.CanvasTexture;
+  oakBark: THREE.CanvasTexture;
   foliage: THREE.CanvasTexture;
+  leafCluster: THREE.CanvasTexture;
+  leafLitter: THREE.CanvasTexture;
   grassBlade: THREE.CanvasTexture;
   concrete: THREE.CanvasTexture;
   concreteNormal: THREE.CanvasTexture;
@@ -281,27 +284,57 @@ export function createGameTextures(maxAnisotropy: number): GameTextureSet {
   const bark = finalizeTexture(bCanvas, maxAnisotropy, 2, 3, true);
   const barkNormal = heightToNormalTexture(bhCanvas, 2.5, maxAnisotropy, 2, 3);
 
-  // 2b. Birch Bark
+  // 2b. Birch Bark (creamy white with dark horizontal lenticels, peeling fissures & dark base cracks)
   const [biCanvas, biCtx] = makeCanvas(256, 512);
-  biCtx.fillStyle = '#cfc9be';
+  biCtx.fillStyle = '#d4cec2';
   biCtx.fillRect(0, 0, 256, 512);
-  for (let i = 0; i < 260; i++) {
-    biCtx.fillStyle = Math.random() > 0.25 ? '#2b2926' : '#8d877d';
+  for (let i = 0; i < 42; i++) {
+    biCtx.fillStyle = i % 2 === 0 ? 'rgba(182, 174, 158, 0.28)' : 'rgba(232, 228, 218, 0.25)';
+    biCtx.fillRect(0, Math.random() * 512, 256, 6 + Math.random() * 18);
+  }
+  for (let i = 0; i < 310; i++) {
+    biCtx.fillStyle = Math.random() > 0.28 ? '#272522' : '#7b746a';
     biCtx.fillRect(
       Math.random() * 256,
       Math.random() * 512,
-      10 + Math.random() * 34,
-      2 + Math.random() * 5
+      8 + Math.random() * 34,
+      1.6 + Math.random() * 4.5
     );
   }
+  // Dark rough base bark collar at bottom of texture
+  const biBaseGrad = biCtx.createLinearGradient(0, 512, 0, 390);
+  biBaseGrad.addColorStop(0, 'rgba(32, 28, 24, 0.92)');
+  biBaseGrad.addColorStop(1, 'rgba(32, 28, 24, 0)');
+  biCtx.fillStyle = biBaseGrad;
+  biCtx.fillRect(0, 390, 256, 122);
   const birchBark = finalizeTexture(biCanvas, maxAnisotropy, 1, 2, true);
 
-  // 3. Detailed Pine/Leaf Foliage Texture
+  // 2c. Deeply Fissured Oak / Alder Bark
+  const [okCanvas, okCtx] = makeCanvas(256, 512);
+  okCtx.fillStyle = '#3c342b';
+  okCtx.fillRect(0, 0, 256, 512);
+  for (let i = 0; i < 950; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 512;
+    const w = 2 + Math.random() * 5;
+    const h = 22 + Math.random() * 72;
+    okCtx.fillStyle = Math.random() > 0.48 ? '#231d17' : '#53493d';
+    okCtx.fillRect(x, y, w, h);
+  }
+  for (let i = 0; i < 180; i++) {
+    okCtx.fillStyle = 'rgba(78, 96, 60, 0.34)';
+    okCtx.beginPath();
+    okCtx.ellipse(Math.random() * 256, Math.random() * 512, 4 + Math.random() * 8, 8 + Math.random() * 14, 0, 0, Math.PI * 2);
+    okCtx.fill();
+  }
+  const oakBark = finalizeTexture(okCanvas, maxAnisotropy, 2, 3, true);
+
+  // 3. Rich Multi-Tone Layered Leaf & Needle Foliage Texture
   const [fCanvas, fCtx] = makeCanvas(256, 256);
-  fCtx.fillStyle = '#2d4323';
+  fCtx.fillStyle = '#24361b';
   fCtx.fillRect(0, 0, 256, 256);
-  const fPalette = ['#1a2b14', '#263e1e', '#38552a', '#486834', '#14220f'];
-  for (let i = 0; i < 2800; i++) {
+  const fPalette = ['#142010', '#1f3317', '#2f4b23', '#42622e', '#567638', '#2a401f'];
+  for (let i = 0; i < 3400; i++) {
     const x = Math.random() * 256;
     const y = Math.random() * 256;
     const ang = Math.random() * Math.PI * 2;
@@ -309,10 +342,84 @@ export function createGameTextures(maxAnisotropy: number): GameTextureSet {
     fCtx.translate(x, y);
     fCtx.rotate(ang);
     fCtx.fillStyle = fPalette[i % fPalette.length];
-    fCtx.fillRect(-5, -1.5, 10, 3);
+    fCtx.beginPath();
+    fCtx.ellipse(0, 0, 5.5, 2.3, 0, 0, Math.PI * 2);
+    fCtx.fill();
     fCtx.restore();
   }
   const foliage = finalizeTexture(fCanvas, maxAnisotropy, 2, 2, true);
+
+  // 3a. Alpha-Cutout Organic Leafy Branch & Bush Spray Texture (for volumetric bushes, oaks & birches)
+  const [lcCanvas, lcCtx] = makeCanvas(256, 256);
+  lcCtx.clearRect(0, 0, 256, 256);
+  // Subtle dark woody twigs radiating from bottom-center
+  lcCtx.strokeStyle = '#3a2c1e';
+  lcCtx.lineWidth = 4;
+  lcCtx.beginPath();
+  lcCtx.moveTo(128, 250);
+  lcCtx.quadraticCurveTo(124, 175, 118, 95);
+  lcCtx.moveTo(126, 200);
+  lcCtx.quadraticCurveTo(86, 155, 58, 108);
+  lcCtx.moveTo(128, 185);
+  lcCtx.quadraticCurveTo(172, 145, 202, 102);
+  lcCtx.stroke();
+
+  const leafColors = ['#29401d', '#3a5729', '#4c6d33', '#5f823d', '#223618', '#6b8c42'];
+  for (let i = 0; i < 240; i++) {
+    // Cluster leaves cleanly inside a natural rounded spray silhouette
+    const t = Math.random();
+    const ang = (Math.random() - 0.5) * Math.PI * 1.45 - Math.PI * 0.5;
+    const dist = 16 + Math.pow(t, 0.7) * 96;
+    const lx = 128 + Math.cos(ang) * dist * 1.04;
+    const ly = 152 + Math.sin(ang) * dist * 0.92;
+    if (lx < 8 || lx > 248 || ly < 8 || ly > 246) continue;
+    const lAng = ang + (Math.random() - 0.5) * 1.4;
+    const rw = 8 + Math.random() * 8;
+    const rh = 4.2 + Math.random() * 4;
+    lcCtx.save();
+    lcCtx.translate(lx, ly);
+    lcCtx.rotate(lAng);
+    lcCtx.fillStyle = leafColors[i % leafColors.length];
+    lcCtx.beginPath();
+    lcCtx.ellipse(0, 0, rw, rh, 0, 0, Math.PI * 2);
+    lcCtx.fill();
+    lcCtx.restore();
+  }
+  const leafCluster = finalizeTexture(lcCanvas, maxAnisotropy, 1, 1, true);
+  leafCluster.wrapS = THREE.ClampToEdgeWrapping;
+  leafCluster.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 3b2. Forest Floor Fallen Leaves & Pine Needles Litter Decal
+  const [llCanvas, llCtx] = makeCanvas(256, 256);
+  llCtx.clearRect(0, 0, 256, 256);
+  const litterBase = llCtx.createRadialGradient(128, 128, 12, 128, 128, 122);
+  litterBase.addColorStop(0, 'rgba(54, 42, 26, 0.86)');
+  litterBase.addColorStop(0.55, 'rgba(66, 52, 32, 0.58)');
+  litterBase.addColorStop(1, 'rgba(66, 52, 32, 0)');
+  llCtx.fillStyle = litterBase;
+  llCtx.fillRect(0, 0, 256, 256);
+  const needlePalette = ['#5e4527', '#7b582e', '#926b36', '#463520', '#6d5c32', '#3a2b1a'];
+  for (let i = 0; i < 900; i++) {
+    const r = Math.sqrt(Math.random()) * 112;
+    const a = Math.random() * Math.PI * 2;
+    const x = 128 + Math.cos(a) * r;
+    const y = 128 + Math.sin(a) * r;
+    llCtx.save();
+    llCtx.translate(x, y);
+    llCtx.rotate(Math.random() * Math.PI * 2);
+    llCtx.fillStyle = needlePalette[i % needlePalette.length];
+    if (i % 3 === 0) {
+      llCtx.beginPath();
+      llCtx.ellipse(0, 0, 3.6, 1.8, 0, 0, Math.PI * 2);
+      llCtx.fill();
+    } else {
+      llCtx.fillRect(-4, -0.7, 8, 1.4);
+    }
+    llCtx.restore();
+  }
+  const leafLitter = finalizeTexture(llCanvas, maxAnisotropy, 1, 1, true);
+  leafLitter.wrapS = THREE.ClampToEdgeWrapping;
+  leafLitter.wrapT = THREE.ClampToEdgeWrapping;
 
   // 3b. Grass blade gradient texture
   const [gbCanvas, gbCtx] = makeCanvas(64, 128);
@@ -849,7 +956,10 @@ export function createGameTextures(maxAnisotropy: number): GameTextureSet {
     bark,
     barkNormal,
     birchBark,
+    oakBark,
     foliage,
+    leafCluster,
+    leafLitter,
     grassBlade,
     concrete,
     concreteNormal,

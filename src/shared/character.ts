@@ -11,9 +11,10 @@ import type {
 
 export type CharacterClassId =
   | 'assault'
-  | 'scout'
   | 'medic'
   | 'engineer'
+  | 'scout'
+  | 'support'
   | 'sniper'
   | 'drone_op'
   | 'commander';
@@ -129,6 +130,16 @@ export interface CharacterOptionMeta<T extends string = string> {
   slotBonus?: number;
 }
 
+export interface ClassAbilitySpec {
+  id: string;
+  name: string;
+  shortName: string;
+  cooldownSec: number;
+  durationSec: number;
+  description: string;
+  accentHex: string;
+}
+
 export interface CharacterClassSpec {
   id: CharacterClassId;
   name: string;
@@ -148,6 +159,81 @@ export interface CharacterClassSpec {
   defaultGadget: GadgetId;
   defaultCharacter: CharacterCustomization;
 }
+
+export const ACTIVE_CLASS_ABILITIES: Record<CharacterClassId, ClassAbilitySpec> = {
+  assault: {
+    id: 'adrenaline_surge',
+    name: 'Адреналиновый рывок',
+    shortName: 'Рывок',
+    cooldownSec: 20,
+    durationSec: 8,
+    description: 'Мгновенно восстанавливает 100% выносливости, ускоряет перезарядку (+35%) и снижает отдачу на 8 сек.',
+    accentHex: '#7be495',
+  },
+  medic: {
+    id: 'bio_injector',
+    name: 'Полевая медсумка',
+    shortName: 'Медпомощь',
+    cooldownSec: 24,
+    durationSec: 4,
+    description: 'Лечит бойца (+48 HP) и всех союзников в радиусе 9 м (+42 HP), ускоряя подъём раненых.',
+    accentHex: '#eb6b6b',
+  },
+  engineer: {
+    id: 'field_fortify',
+    name: 'Инженерный ремкомплект',
+    shortName: 'Ремнабор',
+    cooldownSec: 26,
+    durationSec: 6,
+    description: 'Чинит ближайшую технику и укрытия (+150 HP), восстанавливает броню (+35) и ускоряет взлом РЭБ.',
+    accentHex: '#d9a441',
+  },
+  scout: {
+    id: 'thermal_pulse',
+    name: 'Тактический скан',
+    shortName: 'Скан-импульс',
+    cooldownSec: 22,
+    durationSec: 9,
+    description: 'Обнаруживает и помечает всех врагов и дроны в радиусе 65 м на 9 сек, ускоряя спринт (+15%).',
+    accentHex: '#a3d977',
+  },
+  support: {
+    id: 'ammo_resupply',
+    name: 'Боевое снабжение',
+    shortName: 'Боепитание',
+    cooldownSec: 25,
+    durationSec: 8,
+    description: 'Пополняет +2 магазина и +1 гранату, усиливает бронестойкость отряда (+25% защиты на 8 сек).',
+    accentHex: '#f2994a',
+  },
+  sniper: {
+    id: 'steady_breath',
+    name: 'Стабилизация дыхания',
+    shortName: 'Фокус',
+    cooldownSec: 20,
+    durationSec: 8,
+    description: 'Убирает дрожание прицела и увеличивает пробитие цели на 8 сек.',
+    accentHex: '#8bc4d9',
+  },
+  drone_op: {
+    id: 'signal_boost',
+    name: 'Усиление канала БПЛА',
+    shortName: 'Ретранслятор',
+    cooldownSec: 24,
+    durationSec: 10,
+    description: 'Заряжает батарею дрона на +55%, ускоряет перезарядку FPV и подавляет помехи РЭБ.',
+    accentHex: '#56ccf2',
+  },
+  commander: {
+    id: 'rally_order',
+    name: 'Командный импульс',
+    shortName: 'Сплочение',
+    cooldownSec: 26,
+    durationSec: 10,
+    description: 'Поднимает боевой дух отряда: +25 HP союзникам рядом, точность огня и +25% к скорости.',
+    accentHex: '#e5c158',
+  },
+};
 
 export const BODY_BUILD_OPTIONS: CharacterOptionMeta<BodyBuildId>[] = [
   { id: 'lean', name: 'Поджарое', description: 'Облегчённый силуэт, быстрая манёвренность', unlockLevel: 1, speedBonus: 0.04, stealthBonus: 0.04 },
@@ -333,9 +419,9 @@ export const ACCESSORY_STYLE_OPTIONS: CharacterOptionMeta<AccessoryStyleId>[] = 
 export const CHARACTER_CLASSES: Record<CharacterClassId, CharacterClassSpec> = {
   assault: {
     id: 'assault',
-    name: 'Штурмовик',
-    shortTag: 'АВАНГАРД',
-    description: 'Прорыв укреплений, усиленная бронезащита корпуса и стабильный огонь на средней дистанции.',
+    name: 'Универсальный боец',
+    shortTag: 'ШТУРМ',
+    description: 'Сбалансированный боец передовой с усиленной бронезащитой и рывком на адреналине.',
     unlockLevel: 1,
     baseArmor: 15,
     stealthMod: 0,
@@ -644,6 +730,51 @@ export const CHARACTER_CLASSES: Record<CharacterClassId, CharacterClassSpec> = {
       radio: 'prc152_whip',
       kneePads: 'hardshell_x',
       accessory: 'morale_patch',
+    },
+  },
+  support: {
+    id: 'support',
+    name: 'Поддержка',
+    shortTag: 'ОГНЕВАЯ',
+    description: 'Пулемётное подавление, увеличенный боекомплект и пополнение патронов/брони для отряда.',
+    unlockLevel: 1,
+    baseArmor: 22,
+    stealthMod: -0.04,
+    speedMod: -0.02,
+    extraMags: 3,
+    extraMedkits: 0,
+    signalBonus: 4,
+    accentHex: '#f2994a',
+    defaultPrimary: 'pkp',
+    defaultSecondary: 'pya',
+    defaultOptic: 'holo',
+    defaultGadget: 'recon_drone',
+    defaultCharacter: {
+      classId: 'support',
+      bodyBuild: 'athletic',
+      faceType: 'veteran_jaw',
+      skinTone: 'olive',
+      facialDetail: 'beard',
+      hairStyle: 'crew',
+      hairColor: 'dark_brown',
+      camoPattern: 'emr_flora',
+      gearScheme: 'coyote',
+      top: 'field_jacket',
+      pants: 'heavy_assault',
+      gloves: 'armored_knuckle',
+      boots: 'combat_leather',
+      headwear: 'none',
+      helmet: 'pasgt_6b47',
+      balaclava: 'half_mask',
+      eyewear: 'goggles_clear',
+      headset: 'comtac_overear',
+      vest: 'plate_6b45',
+      chestRig: 'bandolier',
+      backpack: 'ammo_carrier',
+      pouches: 'triple_mag',
+      radio: 'shoulder_ptt',
+      kneePads: 'hardshell_x',
+      accessory: 'carabiner_kit',
     },
   },
 };

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Award,
   Check,
+  Compass,
   Crosshair,
   Keyboard,
   Lock,
@@ -35,8 +36,6 @@ import {
   WEATHER_OPTIONS,
   xpForLevel,
 } from '../game/catalog';
-import { CHARACTER_CLASSES } from '../shared/character';
-import { CharacterStudio } from './CharacterStudio';
 import { MISSIONS } from '../game/missions';
 import {
   BackpackId,
@@ -56,6 +55,8 @@ import {
   VestId,
   WeatherMode,
 } from '../game/types';
+import { CHARACTER_CLASSES } from '../shared/character';
+import { CharacterStudio } from './CharacterStudio';
 
 export type MenuSubView =
   | 'home'
@@ -127,7 +128,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     setDraftSettings(save.settings);
   }, [save.settings]);
 
-  // Animated atmospheric woodland, drifting mist & soldier silhouettes background
+  // Atmospheric woodland silhouette & mist backdrop
   useEffect(() => {
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
@@ -160,13 +161,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       alpha: 0.065 + (i % 3) * 0.025,
     }));
 
-    const particles = Array.from({ length: 48 }, (_, i) => ({
+    const particles = Array.from({ length: 40 }, (_, i) => ({
       x: (i * 0.037) % 1,
       y: (i * 0.083) % 1,
       vx: -0.018 - (i % 4) * 0.006,
       vy: 0.07 + (i % 5) * 0.03,
       len: 8 + (i % 4) * 4,
-      alpha: 0.08 + (i % 3) * 0.05,
+      alpha: 0.07 + (i % 3) * 0.04,
     }));
 
     const drawSoldierSilhouette = (
@@ -180,7 +181,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       ctx.save();
       ctx.translate(cx, groundY);
       ctx.scale(scale, scale);
-      ctx.fillStyle = '#070a08';
+      ctx.fillStyle = '#060907';
 
       ctx.fillRect(-12, -54, 8, 54);
       ctx.fillRect(3, -54, 8, 54);
@@ -224,43 +225,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       const h = canvas.height;
 
       const sky = ctx.createLinearGradient(0, 0, 0, h);
-      sky.addColorStop(0, '#070a08');
-      sky.addColorStop(0.46, '#131c17');
-      sky.addColorStop(0.75, '#19241e');
-      sky.addColorStop(1, '#070a08');
+      sky.addColorStop(0, '#060908');
+      sky.addColorStop(0.46, '#121b16');
+      sky.addColorStop(0.75, '#17221c');
+      sky.addColorStop(1, '#060908');
       ctx.fillStyle = sky;
       ctx.fillRect(0, 0, w, h);
 
-      const glow = ctx.createRadialGradient(w * 0.7, h * 0.3, 12, w * 0.7, h * 0.3, w * 0.45);
-      glow.addColorStop(0, 'rgba(134, 158, 140, 0.16)');
+      const glow = ctx.createRadialGradient(w * 0.72, h * 0.28, 12, w * 0.72, h * 0.28, w * 0.44);
+      glow.addColorStop(0, 'rgba(123, 178, 140, 0.14)');
       glow.addColorStop(1, 'rgba(10, 14, 12, 0)');
       ctx.fillStyle = glow;
       ctx.fillRect(0, 0, w, h);
 
-      const amberGlow = ctx.createRadialGradient(w * 0.54, h * 0.74, 4, w * 0.54, h * 0.74, w * 0.2);
-      amberGlow.addColorStop(0, 'rgba(217, 142, 52, 0.11)');
-      amberGlow.addColorStop(1, 'rgba(217, 142, 52, 0)');
+      const amberGlow = ctx.createRadialGradient(w * 0.56, h * 0.75, 4, w * 0.56, h * 0.75, w * 0.2);
+      amberGlow.addColorStop(0, 'rgba(217, 164, 65, 0.09)');
+      amberGlow.addColorStop(1, 'rgba(217, 164, 65, 0)');
       ctx.fillStyle = amberGlow;
       ctx.fillRect(0, 0, w, h);
 
-      ctx.save();
-      const beamAngle = -0.35 + Math.sin(time * 0.25) * 0.28;
-      ctx.translate(w * 0.84, h * 0.76);
-      ctx.rotate(beamAngle);
-      const beamGrad = ctx.createLinearGradient(0, 0, 0, -h * 0.75);
-      beamGrad.addColorStop(0, 'rgba(180, 210, 190, 0.09)');
-      beamGrad.addColorStop(1, 'rgba(180, 210, 190, 0)');
-      ctx.fillStyle = beamGrad;
-      ctx.beginPath();
-      ctx.moveTo(-4, 0);
-      ctx.lineTo(-w * 0.14, -h * 0.75);
-      ctx.lineTo(w * 0.14, -h * 0.75);
-      ctx.lineTo(4, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-
-      ctx.fillStyle = '#0e1511';
+      ctx.fillStyle = '#0c130f';
       ctx.beginPath();
       ctx.moveTo(0, h * 0.72);
       ctx.quadraticCurveTo(w * 0.22, h * 0.62, w * 0.48, h * 0.69);
@@ -271,12 +255,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       ctx.fill();
 
       for (let layer = 0; layer < 3; layer++) {
-        ctx.fillStyle = layer === 0 ? '#111814' : layer === 1 ? '#0c120e' : '#080c09';
+        ctx.fillStyle = layer === 0 ? '#101713' : layer === 1 ? '#0b110d' : '#070b08';
         const horizonY = h * (0.71 + layer * 0.055);
 
         trees.forEach((t) => {
           if (t.layer !== layer) return;
-          const sway = Math.sin(time * 0.9 + t.phase) * (3.5 + layer * 2);
+          const sway = Math.sin(time * 0.9 + t.phase) * (3.0 + layer * 1.8);
           const tx = t.x * w;
           const th = t.h * h;
           const tw = t.w * w;
@@ -300,15 +284,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           const fx = (((f.x + time * f.speed) % 1.4) - 0.2) * w;
           const fy = f.y * h;
           const grad = ctx.createRadialGradient(fx, fy, 10, fx, fy, f.w * w * 0.5);
-          grad.addColorStop(0, `rgba(170, 186, 175, ${f.alpha})`);
-          grad.addColorStop(1, 'rgba(170, 186, 175, 0)');
+          grad.addColorStop(0, `rgba(166, 184, 172, ${f.alpha})`);
+          grad.addColorStop(1, 'rgba(166, 184, 172, 0)');
           ctx.fillStyle = grad;
           ctx.fillRect(0, fy - h * 0.16, w, h * 0.32);
         });
       }
 
       const groundY = h * 0.87;
-      ctx.fillStyle = '#060807';
+      ctx.fillStyle = '#050706';
       ctx.beginPath();
       ctx.moveTo(0, h);
       ctx.lineTo(0, groundY + 12);
@@ -317,16 +301,18 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       ctx.closePath();
       ctx.fill();
 
-      drawSoldierSilhouette(
-        w * 0.61,
-        groundY - 3,
-        1.04,
-        0.16 + Math.sin(time * 0.8) * 0.02,
-        true,
-        Math.sin(time * 1.4) * 0.8
-      );
-      drawSoldierSilhouette(w * 0.7, groundY + 2, 1.22, 0.24, true, Math.sin(time * 1.3 + 1.1) * 0.9);
-      drawSoldierSilhouette(w * 0.8, groundY + 5, 0.98, 0.11, false, Math.sin(time * 1.5 + 2.4) * 0.7);
+      if (w >= 760) {
+        drawSoldierSilhouette(
+          w * 0.61,
+          groundY - 3,
+          1.04,
+          0.16 + Math.sin(time * 0.8) * 0.02,
+          true,
+          Math.sin(time * 1.4) * 0.8
+        );
+        drawSoldierSilhouette(w * 0.7, groundY + 2, 1.22, 0.24, true, Math.sin(time * 1.3 + 1.1) * 0.9);
+        drawSoldierSilhouette(w * 0.8, groundY + 5, 0.98, 0.11, false, Math.sin(time * 1.5 + 2.4) * 0.7);
+      }
 
       ctx.lineWidth = 1;
       particles.forEach((p) => {
@@ -339,9 +325,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         ctx.stroke();
       });
 
-      const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.25, w * 0.5, h * 0.5, w * 0.72);
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(1, 'rgba(3,5,4,0.72)');
+      const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.24, w * 0.5, h * 0.5, w * 0.74);
+      vig.addColorStop(0, 'rgba(0,0,0,0.18)');
+      vig.addColorStop(1, 'rgba(3,5,4,0.82)');
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, w, h);
 
@@ -412,20 +398,23 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
   if (subView === 'standby') {
     return (
-      <div className="relative flex h-full w-full items-center justify-center bg-[#090c0a] text-[#e5e8e3]">
+      <div className="relative flex h-full w-full items-center justify-center bg-[#080c0a] p-4 text-[#e6ebe4]">
         <canvas ref={bgCanvasRef} className="absolute inset-0 h-full w-full" />
-        <div className="relative z-10 w-full max-w-md border border-white/15 bg-[#0e1310]/94 p-8 text-center">
-          <h2 className="font-display text-3xl font-bold tracking-wider text-white">
+        <div className="relative z-10 w-full max-w-md border border-white/15 bg-[#0c120e]/95 p-7 text-center">
+          <div className="font-mono-tabular text-xs uppercase tracking-widest text-[#7be495]">
+            Профиль сохранён
+          </div>
+          <h2 className="mt-2 font-display text-3xl font-bold tracking-wider text-white">
             Сеанс завершён
           </h2>
           <p className="mt-2 text-sm text-[#9aa596]">
-            Прогресс кампании, профиль бойца и настройки сохранены.
+            Прогресс кампании, профиль бойца и настройки графики сохранены локально.
           </p>
           <button
             onClick={() => setSubView('home')}
-            className="mt-6 w-full bg-[#4a6b48] py-3 text-sm font-semibold text-white hover:bg-[#587e55] transition-colors cursor-pointer"
+            className="mt-6 w-full border border-[#7be495]/45 bg-[#3c5c3a] py-3 text-sm font-semibold text-white transition-colors hover:bg-[#4a7048] cursor-pointer"
           >
-            Вернуться в главное меню
+            Вернуться в штаб
           </button>
         </div>
       </div>
@@ -436,8 +425,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     { id: 'home', label: 'Штаб' },
     { id: 'online', label: 'Онлайн' },
     { id: 'missions', label: 'Кампания' },
-    { id: 'modes', label: 'Операции и карты' },
-    { id: 'squad', label: 'Отряд' },
+    { id: 'modes', label: 'Операции' },
+    { id: 'squad', label: 'Команда' },
     { id: 'loadout', label: '3D-Боец' },
     { id: 'dossier', label: 'Досье' },
   ];
@@ -467,29 +456,34 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#0a0e0c] text-[#e5e8e3]">
+    <div className="relative h-full w-full overflow-hidden bg-[#080c0a] text-[#e6ebe4]">
       <canvas ref={bgCanvasRef} className="absolute inset-0 h-full w-full" />
 
-      <div className="relative z-10 flex h-full w-full flex-col justify-between px-6 py-5 md:px-10 md:py-7">
-        {/* Top Bar Contract: Wordmark — Nav Links — Primary Action */}
+      <div className="relative z-10 flex h-full w-full flex-col justify-between px-3 py-3 sm:px-6 sm:py-5 lg:px-10 lg:py-6">
+        {/* Top Bar Contract: Wordmark — Nav Links — Primary Actions */}
         {!inGameSettingsOnly ? (
-          <header className="flex items-center justify-between gap-8 border-b border-white/12 pb-4">
-            <button
-              onClick={() => setSubView('home')}
-              className="font-display text-3xl font-bold tracking-[0.14em] text-white whitespace-nowrap shrink-0 cursor-pointer hover:text-[#7be495] transition-colors"
-            >
-              FRONTLINE
-            </button>
+          <header className="flex items-center justify-between gap-4 border-b border-white/12 pb-3 sm:pb-4">
+            <div className="flex items-center gap-4 shrink-0">
+              <button
+                onClick={() => setSubView('home')}
+                className="font-display text-2xl sm:text-3xl font-bold tracking-[0.16em] text-white whitespace-nowrap shrink-0 cursor-pointer hover:text-[#7be495] transition-colors"
+              >
+                FRONTLINE
+              </button>
+              <span className="hidden xl:inline-block border-l border-white/15 pl-3 font-mono-tabular text-xs text-[#9aa596] whitespace-nowrap">
+                Ранг {save.level}
+              </span>
+            </div>
 
-            <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-[#aeb8aa]">
+            <nav className="hidden lg:flex items-center gap-5 xl:gap-6 text-sm font-medium text-[#9aa596]">
               {navItems.map((item) => (
                 <button
                   key={item.id}
                   onClick={() => setSubView(item.id)}
-                  className={`whitespace-nowrap shrink-0 pb-1 border-b-2 transition-colors cursor-pointer ${
+                  className={`whitespace-nowrap shrink-0 pb-1.5 border-b-2 transition-colors cursor-pointer ${
                     subView === item.id
                       ? 'border-[#7be495] text-white'
-                      : 'border-transparent hover:text-white'
+                      : 'border-transparent hover:text-[#e6ebe4]'
                   }`}
                 >
                   {item.label}
@@ -497,56 +491,55 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               ))}
             </nav>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 onClick={() => setSubView('settings')}
-                className="flex items-center gap-1.5 border border-white/15 bg-[#101612]/90 px-3 py-2 text-xs text-[#cfd6cc] hover:border-white/30 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className={`flex items-center gap-1.5 border px-3 py-2 text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  subView === 'settings'
+                    ? 'border-[#7be495]/65 bg-[#16231a] text-white'
+                    : 'border-white/15 bg-[#0e1411]/95 text-[#cfd6cc] hover:border-white/30 hover:text-white'
+                }`}
+                title="Настройки"
               >
                 <Settings className="h-3.5 w-3.5" />
-                <span>Настройки</span>
+                <span className="hidden sm:inline">Настройки</span>
               </button>
-              <button
-                onClick={toggleFullscreen}
-                className="hidden sm:flex items-center gap-1.5 border border-white/15 bg-[#101612]/90 px-3 py-2 text-xs text-[#cfd6cc] hover:border-white/30 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                title="Полный экран"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
+
               <button
                 onClick={() => (canContinue ? onContinue() : onNewGame())}
-                className="flex items-center gap-2 bg-[#436541] border border-[#7be495]/45 px-4 py-2 text-xs font-semibold text-white hover:bg-[#527a4f] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="flex items-center gap-2 bg-[#436541] border border-[#7be495]/50 px-3.5 sm:px-5 py-2 text-xs font-semibold tracking-wide text-white hover:bg-[#527a4f] transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Play className="h-3.5 w-3.5" />
-                <span>{canContinue ? 'В бой' : 'Начать кампанию'}</span>
+                <span>{canContinue ? 'В бой' : 'Кампания'}</span>
               </button>
             </div>
           </header>
         ) : (
-          <header className="flex items-center justify-between gap-8 border-b border-white/12 pb-4">
-            <span className="font-display text-2xl font-bold tracking-[0.14em] text-white whitespace-nowrap shrink-0">
+          <header className="flex items-center justify-between gap-6 border-b border-white/12 pb-3 sm:pb-4">
+            <span className="font-display text-2xl font-bold tracking-[0.16em] text-white whitespace-nowrap shrink-0">
               FRONTLINE
             </span>
             <button
               onClick={() => onCloseSettingsOnly?.()}
-              className="flex items-center gap-1.5 border border-white/15 bg-[#101612] px-4 py-2 text-xs text-white hover:bg-[#1a241e] cursor-pointer whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 border border-white/15 bg-[#0f1511] px-4 py-2 text-xs font-medium text-white hover:bg-[#1a241e] cursor-pointer whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Вернуться к паузе</span>
+              <span>Вернуться в паузу</span>
             </button>
           </header>
         )}
 
-        {/* Mobile/Tablet Quick Nav Strip */}
+        {/* Mobile / Tablet Compact Navigation Strip */}
         {!inGameSettingsOnly && (
-          <div className="flex lg:hidden items-center gap-2 overflow-x-auto py-2 border-b border-white/10">
+          <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto py-2 border-b border-white/10 shrink-0">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 onClick={() => setSubView(item.id)}
-                className={`px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 border ${
+                className={`px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
                   subView === item.id
-                    ? 'border-[#7be495]/60 bg-[#1a291f] text-white'
-                    : 'border-white/12 bg-[#111713] text-[#aeb8aa]'
+                    ? 'border-[#7be495]/65 bg-[#17261c] text-white'
+                    : 'border-white/12 bg-[#0f1511] text-[#a5b0a0]'
                 }`}
               >
                 {item.label}
@@ -555,12 +548,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
         )}
 
-        {/* MAIN VIEW AREA */}
+        {/* MAIN VIEWPORT CONTAINER */}
         <main
           className={
             subView === 'loadout' && !inGameSettingsOnly
-              ? 'flex min-h-0 flex-1 items-stretch justify-center py-2 overflow-hidden'
-              : 'my-auto flex-1 overflow-y-auto py-4 flex items-center justify-center'
+              ? 'flex min-h-0 flex-1 items-stretch justify-center py-2 overflow-y-auto lg:overflow-hidden'
+              : 'flex min-h-0 flex-1 overflow-y-auto py-3 sm:py-4 items-start lg:items-center justify-center'
           }
         >
           {/* ONLINE MULTIPLAYER VIEW */}
@@ -568,165 +561,176 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* HOME VIEW */}
           {subView === 'home' && !inGameSettingsOnly && (
-            <div className="grid w-full max-w-6xl grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
-              <div className="lg:col-span-5 flex flex-col justify-between border border-white/14 bg-[#0c110e]/92 p-6">
+            <div className="grid w-full max-w-6xl grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-12 items-stretch">
+              {/* Left Action Deck */}
+              <div className="lg:col-span-5 flex flex-col justify-between border border-white/14 bg-[#0c120e]/94 p-4 sm:p-6">
                 <div>
-                  <div className="text-xs text-[#9aa596]">
-                    Отряд «Беркут-2» · Сектор 47.4°N 39.7°E
+                  <div className="flex items-center justify-between text-xs text-[#9aa596]">
+                    <span>Отряд «Беркут-2»</span>
+                    <span className="font-mono-tabular text-[#d9a441]">47.4°N · 39.7°E</span>
                   </div>
-                  <h1 className="mt-2 font-display text-4xl font-bold tracking-wide text-white">
-                    Командный пункт
+                  <h1 className="mt-2 font-display text-3xl sm:text-4xl font-bold tracking-wide text-white">
+                    КОМАНДНЫЙ ПУНКТ
                   </h1>
-                  <p className="mt-2 text-sm text-[#adb5a9] leading-relaxed">
-                    10 сюжетных операций, 11 больших карт с интерьерами, 9 режимов, управляемая техника,
-                    БПЛА и система радиоэлектронной борьбы.
+                  <p className="mt-2 text-xs sm:text-sm text-[#a8b2a4] leading-relaxed">
+                    10 сюжетных операций, 11 детализированных локаций, 9 тактических режимов, техника,
+                    БПЛА и система РЭБ.
                   </p>
 
                   <div className="mt-5 flex flex-col gap-2.5">
                     <button
                       onClick={() => setSubView('online')}
-                      className="group relative overflow-hidden flex items-center justify-between border border-[#56ccf2]/55 bg-gradient-to-r from-[#11242c] via-[#152d36] to-[#112026] px-5 py-3.5 text-left text-sm font-semibold text-white transition-all duration-200 hover:border-[#7be495]/75 hover:from-[#16313b] hover:to-[#18382c] cursor-pointer"
+                      className="group relative overflow-hidden flex items-center justify-between border border-[#56ccf2]/45 bg-[#102027] px-4 sm:px-5 py-3.5 text-left text-sm font-semibold text-white transition-colors hover:border-[#7be495]/70 hover:bg-[#142a33] cursor-pointer"
                     >
-                      <span className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 bg-gradient-to-r from-transparent via-[#56ccf2]/18 to-transparent skew-x-[-20deg] transition-transform duration-700 group-hover:translate-x-[420%]" />
-                      <span className="relative flex flex-col">
-                        <span className="font-display text-base tracking-[0.08em] text-[#dff6ff]">
-                          ОНЛАЙН · СЕТЕВАЯ ИГРА
+                      <span className="flex flex-col min-w-0 pr-2">
+                        <span className="font-display text-base sm:text-lg tracking-wider text-[#dff6ff] truncate">
+                          СЕТЕВАЯ ИГРА · ОНЛАЙН
                         </span>
-                        <span className="text-[11px] font-normal text-[#96b8c4]">
-                          {onlineStatusLabel ?? 'Серверы, лобби, PvP и кооператив в реальном времени'}
+                        <span className="text-[11px] font-normal text-[#96b8c4] truncate">
+                          {onlineStatusLabel ?? 'Серверы, лобби, PvP и кооператив с ботами'}
                         </span>
                       </span>
-                      <Wifi className="relative h-5 w-5 text-[#56ccf2] transition-transform duration-200 group-hover:scale-110 group-hover:text-[#7be495]" />
+                      <Wifi className="h-5 w-5 shrink-0 text-[#56ccf2] transition-colors group-hover:text-[#7be495]" />
                     </button>
 
                     <button
                       onClick={onNewGame}
-                      className="flex items-center justify-between bg-[#436541] border border-[#7be495]/45 px-5 py-3 text-left text-sm font-semibold text-white hover:bg-[#527a4f] transition-colors cursor-pointer"
+                      className="flex items-center justify-between bg-[#436541] border border-[#7be495]/50 px-4 sm:px-5 py-3 text-left text-sm font-semibold text-white hover:bg-[#527a4f] transition-colors cursor-pointer"
                     >
                       <span>Новая кампания (ОП-01)</span>
-                      <Play className="h-4 w-4" />
+                      <Play className="h-4 w-4 shrink-0" />
                     </button>
 
                     <button
                       onClick={onContinue}
                       disabled={!canContinue}
-                      className={`flex items-center justify-between border px-5 py-3 text-left text-sm font-medium transition-colors ${
+                      className={`flex items-center justify-between border px-4 sm:px-5 py-3 text-left text-sm font-medium transition-colors ${
                         canContinue
-                          ? 'border-white/15 bg-[#121814] text-white hover:border-white/30 hover:bg-[#1c2620] cursor-pointer'
-                          : 'border-white/8 bg-[#101411]/60 text-[#5d665b] cursor-not-allowed'
+                          ? 'border-white/15 bg-[#121914] text-white hover:border-white/30 hover:bg-[#19231c] cursor-pointer'
+                          : 'border-white/8 bg-[#101411]/65 text-[#5e675c] cursor-not-allowed'
                       }`}
                     >
                       <span>
                         Продолжить ({MISSIONS[Math.min(MISSIONS.length - 1, save.lastMissionIndex)].code})
                       </span>
-                      <RotateCcw className="h-4 w-4" />
+                      <RotateCcw className="h-4 w-4 shrink-0" />
                     </button>
 
                     <button
                       onClick={() => setSubView('modes')}
-                      className="flex items-center justify-between border border-white/15 bg-[#121814] px-5 py-3 text-left text-sm font-medium text-white hover:border-white/30 hover:bg-[#1c2620] transition-colors cursor-pointer"
+                      className="flex items-center justify-between border border-white/15 bg-[#121914] px-4 sm:px-5 py-3 text-left text-sm font-medium text-white hover:border-white/30 hover:bg-[#19231c] transition-colors cursor-pointer"
                     >
-                      <span>Свободные операции и карты (9 режимов)</span>
-                      <MapIcon className="h-4 w-4 text-[#d9a441]" />
+                      <span>Операции и карты (9 режимов · 11 карт)</span>
+                      <MapIcon className="h-4 w-4 shrink-0 text-[#d9a441]" />
                     </button>
 
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         onClick={() => setSubView('loadout')}
-                        className="flex items-center justify-between border border-white/15 bg-[#121814] px-4 py-2.5 text-xs font-medium text-white hover:border-[#7be495]/50 hover:bg-[#1c2620] transition-colors cursor-pointer"
+                        className="flex items-center justify-between border border-white/15 bg-[#121914] px-3.5 py-2.5 text-xs font-medium text-white hover:border-[#7be495]/50 hover:bg-[#19231c] transition-colors cursor-pointer"
                       >
-                        <span>3D-Боец</span>
-                        <Crosshair className="h-3.5 w-3.5 text-[#7be495]" />
+                        <span className="truncate">3D-Боец</span>
+                        <Crosshair className="h-3.5 w-3.5 shrink-0 text-[#7be495]" />
                       </button>
                       <button
                         onClick={() => setSubView('squad')}
-                        className="flex items-center justify-between border border-white/15 bg-[#121814] px-4 py-2.5 text-xs font-medium text-white hover:border-white/30 hover:bg-[#1c2620] transition-colors cursor-pointer"
+                        className="flex items-center justify-between border border-white/15 bg-[#121914] px-3.5 py-2.5 text-xs font-medium text-white hover:border-white/30 hover:bg-[#19231c] transition-colors cursor-pointer"
                       >
-                        <span>Отряд ({save.activeSquadIds.length}/5)</span>
-                        <Users className="h-3.5 w-3.5 text-[#9aa596]" />
+                        <span className="truncate">Команда ({save.activeSquadIds.length}/5)</span>
+                        <Users className="h-3.5 w-3.5 shrink-0 text-[#9aa596]" />
                       </button>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         onClick={() => setSubView('controls')}
-                        className="flex items-center justify-between border border-white/15 bg-[#121814] px-4 py-2.5 text-xs font-medium text-white hover:border-white/30 hover:bg-[#1c2620] transition-colors cursor-pointer"
+                        className="flex items-center justify-between border border-white/15 bg-[#121914] px-3.5 py-2.5 text-xs font-medium text-white hover:border-white/30 hover:bg-[#19231c] transition-colors cursor-pointer"
                       >
-                        <span>Управление</span>
-                        <Keyboard className="h-3.5 w-3.5 text-[#9aa596]" />
+                        <span className="truncate">Управление</span>
+                        <Keyboard className="h-3.5 w-3.5 shrink-0 text-[#9aa596]" />
                       </button>
                       <button
                         onClick={() => setSubView('standby')}
-                        className="flex items-center justify-between border border-white/12 bg-[#121814]/80 px-4 py-2.5 text-xs font-medium text-[#adb5a9] hover:border-red-400/40 hover:text-red-200 transition-colors cursor-pointer"
+                        className="flex items-center justify-between border border-white/12 bg-[#121914]/85 px-3.5 py-2.5 text-xs font-medium text-[#adb5a9] hover:border-red-400/40 hover:text-red-200 transition-colors cursor-pointer"
                       >
-                        <span>Завершить сеанс</span>
-                        <LogOut className="h-3.5 w-3.5" />
+                        <span className="truncate">Завершить</span>
+                        <LogOut className="h-3.5 w-3.5 shrink-0" />
                       </button>
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Right Column: Live Operator Readiness Summary */}
-              <div className="lg:col-span-7 flex flex-col justify-between border border-white/14 bg-[#0c110e]/92 p-6 gap-5">
-                <div className="flex items-center justify-between border-b border-white/10 pb-4">
+              {/* Right Readiness Dashboard */}
+              <div className="lg:col-span-7 flex flex-col justify-between border border-white/14 bg-[#0c120e]/94 p-4 sm:p-6 gap-4 sm:gap-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-4">
                   <div>
                     <div className="text-xs text-[#9aa596]">Боевой профиль командира</div>
-                    <div className="mt-0.5 font-display text-2xl font-bold text-white">
+                    <div className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-white">
                       Уровень {save.level}
                     </div>
                   </div>
                   <div className="text-right font-mono-tabular">
-                    <div className="text-xs text-[#d9a441]">{save.xp} XP</div>
+                    <div className="text-xs font-semibold text-[#d9a441]">{save.xp} XP</div>
                     <div className="text-[11px] text-[#8d9689]">
-                      След. уровень: {nextLevelXp} XP
+                      До след. уровня: {nextLevelXp} XP
                     </div>
                   </div>
                 </div>
 
                 <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#8d9689]">
+                    <span>Прогресс звания</span>
+                    <span className="font-mono-tabular text-[#cfd6cc]">
+                      {Math.round(xpProgress * 100)}%
+                    </span>
+                  </div>
                   <div className="h-2 w-full bg-white/10">
                     <div
-                      className="h-full bg-[#7be495] transition-all"
+                      className="h-full bg-[#7be495] transition-all duration-300"
                       style={{ width: `${Math.round(xpProgress * 100)}%` }}
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="border border-white/10 bg-[#111713] p-4">
+                <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2">
+                  <div className="border border-white/12 bg-[#111813] p-4">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-semibold text-[#9aa596]">Активный комплект</span>
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[#9aa596]">
+                        Активный комплект
+                      </span>
                       <button
                         onClick={() => setSubView('loadout')}
                         className="text-xs text-[#7be495] hover:underline cursor-pointer"
                       >
-                        Изменить
+                        Настроить
                       </button>
                     </div>
                     <div className="text-sm font-semibold text-white">
                       {save.activeLoadout.name} ·{' '}
                       <span className="text-[#7be495]">{activeCharClass.name}</span>
                     </div>
-                    <div className="mt-2 flex flex-col gap-1 text-xs text-[#cfd6cc]">
-                      <div>Основное: {activePrimary.name}</div>
-                      <div>Прицел: {activeOptic.name}</div>
-                      <div>Пистолет: {activeSecondary.name}</div>
-                      <div>
-                        Броня: {activeVest.name} · Рюкзак: {activeBackpack.name}
+                    <div className="mt-2.5 flex flex-col gap-1 text-xs text-[#cfd6cc]">
+                      <div className="truncate">Основное: {activePrimary.name}</div>
+                      <div className="truncate">Прицел: {activeOptic.name}</div>
+                      <div className="truncate">Пистолет: {activeSecondary.name}</div>
+                      <div className="truncate">
+                        Броня: {activeVest.name} · {activeBackpack.name}
                       </div>
-                      <div>Спецсредство: {activeGadget.name}</div>
+                      <div className="truncate">Спецсредство: {activeGadget.name}</div>
                     </div>
                   </div>
 
-                  <div className="border border-white/10 bg-[#111713] p-4">
+                  <div className="border border-white/12 bg-[#111813] p-4">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-semibold text-[#9aa596]">Боевой расчёт</span>
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[#9aa596]">
+                        Боевой расчёт ({activeSquadMembers.length}/5)
+                      </span>
                       <button
                         onClick={() => setSubView('squad')}
                         className="text-xs text-[#7be495] hover:underline cursor-pointer"
                       >
-                        Настроить
+                        Команда
                       </button>
                     </div>
                     <div className="flex flex-col gap-1.5">
@@ -735,34 +739,36 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                           key={m.id}
                           className="flex items-center justify-between text-xs border-b border-white/6 pb-1 last:border-0 last:pb-0"
                         >
-                          <span className="font-medium text-white">
+                          <span className="font-medium text-white truncate pr-2">
                             {m.callsign} · <span className="text-[#8d9689]">{m.roleTitle}</span>
                           </span>
-                          <span className="font-mono-tabular text-[#d9a441]">Ур. {m.level}</span>
+                          <span className="font-mono-tabular text-[#d9a441] shrink-0">
+                            Ур. {m.level}
+                          </span>
                         </div>
                       ))}
                     </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-4 gap-3 border-t border-white/10 pt-4 font-mono-tabular">
-                  <div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-white/10 pt-4 font-mono-tabular">
+                  <div className="border border-white/8 bg-[#101612] p-2.5">
                     <div className="text-[11px] text-[#7f8a7d]">Операций</div>
                     <div className="text-lg font-semibold text-white">
                       {save.completedMissions.length}/{MISSIONS.length}
                     </div>
                   </div>
-                  <div>
+                  <div className="border border-white/8 bg-[#101612] p-2.5">
                     <div className="text-[11px] text-[#7f8a7d]">Устранено</div>
                     <div className="text-lg font-semibold text-white">{save.stats.totalKills}</div>
                   </div>
-                  <div>
+                  <div className="border border-white/8 bg-[#101612] p-2.5">
                     <div className="text-[11px] text-[#7f8a7d]">Подавлено РЭБ</div>
                     <div className="text-lg font-semibold text-white">
                       {save.stats.jammersDisabled}
                     </div>
                   </div>
-                  <div>
+                  <div className="border border-white/8 bg-[#101612] p-2.5">
                     <div className="text-[11px] text-[#7f8a7d]">Достижений</div>
                     <div className="text-lg font-semibold text-white">
                       {save.achievements.length}/{ACHIEVEMENTS_CATALOG.length}
@@ -775,11 +781,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* CAMPAIGN MISSIONS VIEW (10 MISSIONS) */}
           {subView === 'missions' && (
-            <div className="grid w-full max-w-6xl grid-cols-1 gap-5 border border-white/15 bg-[#0d120f]/95 p-6 md:grid-cols-12">
-              <div className="flex flex-col gap-2 md:col-span-5 max-h-[540px] overflow-y-auto pr-1">
+            <div className="grid w-full max-w-6xl grid-cols-1 gap-5 border border-white/15 bg-[#0c120e]/95 p-4 sm:p-6 md:grid-cols-12">
+              <div className="flex flex-col gap-2 md:col-span-5 max-h-[340px] md:max-h-[540px] overflow-y-auto pr-1">
                 <div className="mb-1 flex items-center justify-between">
                   <span className="font-display text-xl font-bold tracking-wide text-white">
-                    Операции кампании (10)
+                    Операции кампании ({MISSIONS.length})
                   </span>
                   <button
                     onClick={() => setSubView('home')}
@@ -800,15 +806,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       onClick={() => setSelectedMission(m.index)}
                       className={`flex items-center justify-between border p-3 text-left transition-colors cursor-pointer ${
                         active
-                          ? 'border-[#7be495]/60 bg-[#18261d]'
-                          : 'border-white/10 bg-[#131915] hover:border-white/25'
+                          ? 'border-[#7be495]/65 bg-[#17261c]'
+                          : 'border-white/10 bg-[#121914] hover:border-white/25'
                       }`}
                     >
-                      <div>
+                      <div className="min-w-0 pr-2">
                         <div className="font-mono-tabular text-[11px] text-[#9aa596]">
                           {m.code} · {m.subtitle}
                         </div>
-                        <div className="text-sm font-semibold text-white">{m.title}</div>
+                        <div className="text-sm font-semibold text-white truncate">{m.title}</div>
                       </div>
                       {done ? (
                         <Check className="h-4 w-4 text-[#7be495] shrink-0" />
@@ -836,11 +842,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         <div className="font-mono-tabular text-xs text-[#d9a441]">
                           {m.code} · {m.zoneLabel} · Награда +{m.xpReward} XP
                         </div>
-                        <h3 className="mt-1 font-display text-3xl font-bold text-white">{m.title}</h3>
+                        <h3 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-white">
+                          {m.title}
+                        </h3>
                         <p className="mt-3 text-sm leading-relaxed text-[#cfd6cc]">{m.briefing}</p>
 
                         <div className="mt-4 border-t border-white/10 pt-3">
-                          <div className="text-xs font-semibold text-[#9aa596] mb-2">
+                          <div className="text-xs font-semibold uppercase tracking-wider text-[#9aa596] mb-2">
                             Этапы операции
                           </div>
                           <div className="flex flex-col gap-1.5 text-xs text-[#cfd6cc]">
@@ -859,10 +867,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         </div>
 
                         <div className="mt-4 border-t border-white/10 pt-3">
-                          <div className="text-xs font-semibold text-[#9aa596] mb-2">
+                          <div className="text-xs font-semibold uppercase tracking-wider text-[#9aa596] mb-2">
                             Назначенный отряд
                           </div>
-                          <div className="grid grid-cols-5 gap-1.5 font-mono-tabular text-[11px]">
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono-tabular text-[11px]">
                             {activeSquadMembers.map((s) => (
                               <div key={s.id} className="border border-white/10 bg-[#121814] px-2 py-1.5">
                                 <div className="font-semibold text-white truncate">{s.callsign}</div>
@@ -875,7 +883,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         </div>
                       </div>
 
-                      <div className="mt-6 flex items-center justify-between gap-3">
+                      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
                         <span className="text-xs text-[#9aa596]">
                           {weatherLabel} · {timeLabel}
                         </span>
@@ -884,7 +892,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                           disabled={!unlocked}
                           className={`px-6 py-3 text-sm font-semibold transition-colors whitespace-nowrap ${
                             unlocked
-                              ? 'bg-[#436541] border border-[#7be495]/40 text-white hover:bg-[#527a4f] cursor-pointer'
+                              ? 'bg-[#436541] border border-[#7be495]/50 text-white hover:bg-[#527a4f] cursor-pointer'
                               : 'bg-[#1a201c] text-[#6a7268] cursor-not-allowed'
                           }`}
                         >
@@ -900,10 +908,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* MODES & MAPS VIEW (9 MODES × 11 MAPS) */}
           {subView === 'modes' && (
-            <div className="grid w-full max-w-6xl grid-cols-1 gap-5 border border-white/15 bg-[#0d120f]/95 p-6 lg:grid-cols-12">
-              <div className="lg:col-span-4 flex flex-col gap-2 max-h-[540px] overflow-y-auto pr-1">
-                <div className="font-display text-lg font-bold text-white mb-1">
-                  1. Игровой режим (9)
+            <div className="grid w-full max-w-6xl grid-cols-1 gap-5 border border-white/15 bg-[#0c120e]/95 p-4 sm:p-6 lg:grid-cols-12">
+              <div className="lg:col-span-4 flex flex-col gap-2 max-h-[300px] lg:max-h-[540px] overflow-y-auto pr-1">
+                <div className="font-display text-lg font-bold tracking-wide text-white mb-1 flex items-center gap-2">
+                  <Compass className="h-4 w-4 text-[#7be495]" />
+                  <span>1. Игровой режим (9)</span>
                 </div>
                 {GAME_MODES.map((gm) => (
                   <button
@@ -911,22 +920,25 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     onClick={() => setSelectedMode(gm.id)}
                     className={`border p-3 text-left transition-colors cursor-pointer ${
                       selectedMode === gm.id
-                        ? 'border-[#7be495]/65 bg-[#18261d]'
-                        : 'border-white/10 bg-[#131915] hover:border-white/25'
+                        ? 'border-[#7be495]/65 bg-[#17261c]'
+                        : 'border-white/10 bg-[#121914] hover:border-white/25'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-white">{gm.name}</span>
-                      <span className="text-[11px] text-[#d9a441]">{gm.shortLabel}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-white truncate">{gm.name}</span>
+                      <span className="font-mono-tabular text-[11px] text-[#d9a441] shrink-0">
+                        {gm.shortLabel}
+                      </span>
                     </div>
                     <p className="mt-1 text-xs text-[#9aa596] line-clamp-2">{gm.description}</p>
                   </button>
                 ))}
               </div>
 
-              <div className="lg:col-span-4 flex flex-col gap-2 max-h-[540px] overflow-y-auto pr-1">
-                <div className="font-display text-lg font-bold text-white mb-1">
-                  2. Локация и биом (11)
+              <div className="lg:col-span-4 flex flex-col gap-2 max-h-[300px] lg:max-h-[540px] overflow-y-auto pr-1">
+                <div className="font-display text-lg font-bold tracking-wide text-white mb-1 flex items-center gap-2">
+                  <MapIcon className="h-4 w-4 text-[#d9a441]" />
+                  <span>2. Локация и биом (11)</span>
                 </div>
                 {MAPS_CATALOG.map((mp) => (
                   <button
@@ -934,8 +946,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     onClick={() => handleSelectMap(mp.id)}
                     className={`border p-3 text-left transition-colors cursor-pointer ${
                       selectedMap === mp.id
-                        ? 'border-[#7be495]/65 bg-[#18261d]'
-                        : 'border-white/10 bg-[#131915] hover:border-white/25'
+                        ? 'border-[#7be495]/65 bg-[#17261c]'
+                        : 'border-white/10 bg-[#121914] hover:border-white/25'
                     }`}
                   >
                     <div className="text-sm font-semibold text-white">{mp.name}</div>
@@ -946,7 +958,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
               <div className="lg:col-span-4 flex flex-col justify-between border-t border-white/10 pt-4 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
                 <div>
-                  <div className="text-xs text-[#d9a441]">{selectedModeMeta.name}</div>
+                  <div className="font-mono-tabular text-xs text-[#d9a441]">{selectedModeMeta.name}</div>
                   <h3 className="mt-1 font-display text-2xl font-bold text-white">
                     {selectedMapMeta.name}
                   </h3>
@@ -954,10 +966,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     {selectedMapMeta.description}
                   </p>
                   <div className="mt-3 text-xs text-[#9aa596]">
-                    Особенности: <span className="text-[#e5e8e3]">{selectedMapMeta.tacticalFeatures}</span>
+                    Особенности:{' '}
+                    <span className="text-[#e5e8e3]">{selectedMapMeta.tacticalFeatures}</span>
                   </div>
                   <div className="mt-2 text-xs text-[#9aa596]">
-                    Техника в секторе:{' '}
+                    Техника:{' '}
                     <span className="text-[#e5e8e3]">
                       {selectedMapMeta.vehicles.map((v) => VEHICLES_CATALOG[v].shortName).join(', ')}
                     </span>
@@ -1020,7 +1033,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         });
                       }
                     }}
-                    className="flex w-full items-center justify-center gap-2 bg-[#436541] border border-[#7be495]/45 py-3 text-sm font-semibold text-white hover:bg-[#527a4f] transition-colors cursor-pointer"
+                    className="flex w-full items-center justify-center gap-2 bg-[#436541] border border-[#7be495]/50 py-3 text-sm font-semibold text-white hover:bg-[#527a4f] transition-colors cursor-pointer"
                   >
                     <Play className="h-4 w-4" />
                     <span>Высадиться в сектор</span>
@@ -1030,210 +1043,249 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </div>
           )}
 
-          {/* SQUAD MANAGEMENT VIEW */}
+          {/* TEAM / SQUAD SELECTION VIEW */}
           {subView === 'squad' && (
-            <div className="grid w-full max-w-6xl grid-cols-1 gap-5 border border-white/15 bg-[#0d120f]/95 p-6 lg:grid-cols-12">
-              <div className="lg:col-span-5 flex flex-col gap-2 max-h-[540px] overflow-y-auto pr-1">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-display text-xl font-bold text-white">
-                    Состав отряда ({save.activeSquadIds.length}/5 в группе)
-                  </span>
+            <div className="flex w-full max-w-6xl flex-col gap-4 border border-white/15 bg-[#0c120e]/95 p-4 sm:p-6">
+              {/* Top Active Team Summary Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+                <div>
+                  <div className="font-mono-tabular text-xs text-[#7be495]">
+                    ТАКТИЧЕСКАЯ ГРУППА «БЕРКУТ-2»
+                  </div>
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold text-white">
+                    ВЫБОР КОМАНДЫ И ЭКИПИРОВКИ ({save.activeSquadIds.length}/5)
+                  </h2>
                 </div>
-                {save.squadRoster.map((m) => {
-                  const inSquad = save.activeSquadIds.includes(m.id);
-                  const selected = selectedMember?.id === m.id;
-                  return (
-                    <div
-                      key={m.id}
-                      onClick={() => setSelectedSquadMemberId(m.id)}
-                      className={`flex items-center justify-between border p-3 transition-colors cursor-pointer ${
-                        selected
-                          ? 'border-[#7be495]/65 bg-[#18261d]'
-                          : 'border-white/10 bg-[#131915] hover:border-white/25'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-semibold text-white">{m.callsign}</span>
-                          <span className="text-xs text-[#9aa596]">· {m.roleTitle}</span>
-                        </div>
-                        <div className="mt-0.5 font-mono-tabular text-[11px] text-[#8d9689]">
-                          Ур. {m.level} · {SQUAD_BEHAVIOR_LABELS[m.behavior]} ·{' '}
-                          {PRIMARY_WEAPONS[m.weapon].name}
-                        </div>
-                      </div>
+                <div className="grid grid-cols-5 gap-1.5 w-full sm:w-auto">
+                  {[0, 1, 2, 3, 4].map((slotIdx) => {
+                    const member = activeSquadMembers[slotIdx];
+                    return (
                       <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleActiveSquadMember(m.id);
-                        }}
-                        className={`px-3 py-1.5 text-xs font-medium border cursor-pointer shrink-0 ${
-                          inSquad
-                            ? 'border-[#7be495]/50 bg-[#24422a] text-white'
-                            : 'border-white/15 bg-[#111612] text-[#9aa596] hover:text-white'
+                        key={slotIdx}
+                        type="button"
+                        onClick={() => member && setSelectedSquadMemberId(member.id)}
+                        className={`border px-2.5 py-1.5 text-left transition-colors ${
+                          member
+                            ? selectedMember?.id === member.id
+                              ? 'border-[#7be495] bg-[#1a2b20] text-white cursor-pointer'
+                              : 'border-white/15 bg-[#121914] text-[#cfd6cc] hover:border-white/30 cursor-pointer'
+                            : 'border-dashed border-white/12 bg-[#0d120e] text-[#5e685c] cursor-default'
                         }`}
                       >
-                        {inSquad ? 'В строю' : 'В резерве'}
+                        <div className="font-mono-tabular text-[10px] text-[#8d9689]">
+                          СЛОТ {slotIdx + 1}
+                        </div>
+                        <div className="truncate text-xs font-semibold">
+                          {member ? member.callsign : 'Пусто'}
+                        </div>
                       </button>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
 
-              {selectedMember && (
-                <div className="lg:col-span-7 flex flex-col justify-between border-t border-white/10 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-                  <div>
-                    <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                      <div>
-                        <div className="text-xs text-[#d9a441]">
-                          {SQUAD_CLASSES[selectedMember.classId].label} · Уровень{' '}
-                          {selectedMember.level} ({selectedMember.xp} XP)
-                        </div>
-                        <h3 className="font-display text-3xl font-bold text-white">
-                          {selectedMember.callsign}
-                        </h3>
-                      </div>
-                      <button
-                        onClick={() => toggleActiveSquadMember(selectedMember.id)}
-                        className={`px-4 py-2 text-xs font-semibold border cursor-pointer ${
-                          save.activeSquadIds.includes(selectedMember.id)
-                            ? 'border-[#7be495]/50 bg-[#24422a] text-white'
-                            : 'border-white/15 bg-[#151c18] text-[#cfd6cc]'
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                {/* Left: Operative Roster */}
+                <div className="lg:col-span-5 flex flex-col gap-2 max-h-[360px] lg:max-h-[480px] overflow-y-auto pr-1">
+                  {save.squadRoster.map((m) => {
+                    const inSquad = save.activeSquadIds.includes(m.id);
+                    const selected = selectedMember?.id === m.id;
+                    return (
+                      <div
+                        key={m.id}
+                        onClick={() => setSelectedSquadMemberId(m.id)}
+                        className={`flex items-center justify-between gap-2 border p-3 transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[#7be495]/70 bg-[#17261c]'
+                            : 'border-white/10 bg-[#121914] hover:border-white/25'
                         }`}
                       >
-                        {save.activeSquadIds.includes(selectedMember.id)
-                          ? 'Убрать из отряда'
-                          : 'Включить в отряд'}
-                      </button>
-                    </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold text-white truncate">
+                              {m.callsign}
+                            </span>
+                            <span className="text-xs text-[#9aa596] truncate">· {m.roleTitle}</span>
+                          </div>
+                          <div className="mt-0.5 font-mono-tabular text-[11px] text-[#8d9689] truncate">
+                            Ур. {m.level} · {SQUAD_BEHAVIOR_LABELS[m.behavior]} ·{' '}
+                            {PRIMARY_WEAPONS[m.weapon].name}
+                          </div>
+                        </div>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleActiveSquadMember(m.id);
+                          }}
+                          className={`px-3 py-1.5 text-xs font-medium border cursor-pointer shrink-0 whitespace-nowrap ${
+                            inSquad
+                              ? 'border-[#7be495]/55 bg-[#24422a] text-white'
+                              : 'border-white/15 bg-[#111612] text-[#9aa596] hover:text-white'
+                          }`}
+                        >
+                          {inSquad ? 'В строю' : 'В резерве'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
 
-                    <p className="mt-3 text-sm text-[#cfd6cc]">
-                      {SQUAD_CLASSES[selectedMember.classId].summary}
-                    </p>
+                {/* Right: Selected Member Configurator */}
+                {selectedMember && (
+                  <div className="lg:col-span-7 flex flex-col justify-between border-t border-white/10 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                        <div>
+                          <div className="font-mono-tabular text-xs text-[#d9a441]">
+                            {SQUAD_CLASSES[selectedMember.classId].label} · Уровень{' '}
+                            {selectedMember.level} ({selectedMember.xp} XP)
+                          </div>
+                          <h3 className="font-display text-2xl sm:text-3xl font-bold text-white">
+                            {selectedMember.callsign}
+                          </h3>
+                        </div>
+                        <button
+                          onClick={() => toggleActiveSquadMember(selectedMember.id)}
+                          className={`px-4 py-2 text-xs font-semibold border cursor-pointer whitespace-nowrap ${
+                            save.activeSquadIds.includes(selectedMember.id)
+                              ? 'border-[#7be495]/55 bg-[#24422a] text-white'
+                              : 'border-white/15 bg-[#151c18] text-[#cfd6cc]'
+                          }`}
+                        >
+                          {save.activeSquadIds.includes(selectedMember.id)
+                            ? 'Убрать из группы'
+                            : 'Включить в группу'}
+                        </button>
+                      </div>
 
-                    <div className="mt-4 grid grid-cols-3 gap-3 border border-white/10 bg-[#111713] p-3 font-mono-tabular text-xs">
-                      <div>
-                        <div className="text-[#8d9689]">Здоровье</div>
-                        <div className="text-white font-semibold">
-                          {135 + selectedMember.maxHpBonus + (selectedMember.level - 1) * 6} HP
+                      <p className="mt-3 text-sm text-[#cfd6cc]">
+                        {SQUAD_CLASSES[selectedMember.classId].summary}
+                      </p>
+
+                      <div className="mt-4 grid grid-cols-3 gap-2 sm:gap-3 border border-white/10 bg-[#111713] p-3 font-mono-tabular text-xs">
+                        <div>
+                          <div className="text-[#8d9689]">Здоровье</div>
+                          <div className="text-white font-semibold">
+                            {135 + selectedMember.maxHpBonus + (selectedMember.level - 1) * 6} HP
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[#8d9689]">Точность</div>
+                          <div className="text-white font-semibold">
+                            +{Math.round((selectedMember.accuracyBonus + (selectedMember.level - 1) * 0.02) * 100)}%
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[#8d9689]">Мобильность</div>
+                          <div className="text-white font-semibold">
+                            {selectedMember.speedBonus >= 0 ? '+' : ''}
+                            {selectedMember.speedBonus.toFixed(1)} м/с
+                          </div>
                         </div>
                       </div>
-                      <div>
-                        <div className="text-[#8d9689]">Точность</div>
-                        <div className="text-white font-semibold">
-                          +{Math.round((selectedMember.accuracyBonus + (selectedMember.level - 1) * 0.02) * 100)}%
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[#8d9689]">Мобильность</div>
-                        <div className="text-white font-semibold">
-                          {selectedMember.speedBonus >= 0 ? '+' : ''}
-                          {selectedMember.speedBonus.toFixed(1)} м/с
-                        </div>
-                      </div>
-                    </div>
 
-                    <div className="mt-4">
-                      <div className="text-xs font-semibold text-[#9aa596] mb-1.5">
-                        Тактическая модель поведения ИИ
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        {(Object.keys(SQUAD_BEHAVIOR_LABELS) as SquadBehaviorType[]).map((beh) => (
-                          <button
-                            key={beh}
-                            onClick={() => updateMemberField(selectedMember.id, 'behavior', beh)}
-                            className={`border py-2 px-3 text-xs text-left cursor-pointer ${
-                              selectedMember.behavior === beh
-                                ? 'border-[#7be495] bg-[#1a291f] text-white'
-                                : 'border-white/12 bg-[#141a16] text-[#9aa596]'
-                            }`}
-                          >
-                            {SQUAD_BEHAVIOR_LABELS[beh]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="mt-4 grid grid-cols-2 gap-4">
-                      <div>
-                        <div className="text-xs font-semibold text-[#9aa596] mb-1.5">Вооружение</div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {(Object.keys(PRIMARY_WEAPONS) as PrimaryWeaponId[]).map((wId) => (
+                      <div className="mt-4">
+                        <div className="text-xs font-semibold text-[#9aa596] mb-1.5">
+                          Тактическая модель поведения ИИ
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {(Object.keys(SQUAD_BEHAVIOR_LABELS) as SquadBehaviorType[]).map((beh) => (
                             <button
-                              key={wId}
-                              onClick={() => updateMemberField(selectedMember.id, 'weapon', wId)}
-                              className={`border py-1.5 px-2 text-xs text-left cursor-pointer truncate ${
-                                selectedMember.weapon === wId
+                              key={beh}
+                              onClick={() => updateMemberField(selectedMember.id, 'behavior', beh)}
+                              className={`border py-2 px-3 text-xs text-left cursor-pointer ${
+                                selectedMember.behavior === beh
                                   ? 'border-[#7be495] bg-[#1a291f] text-white'
                                   : 'border-white/12 bg-[#141a16] text-[#9aa596]'
                               }`}
                             >
-                              {PRIMARY_WEAPONS[wId].name}
+                              {SQUAD_BEHAVIOR_LABELS[beh]}
                             </button>
                           ))}
                         </div>
                       </div>
 
-                      <div>
-                        <div className="text-xs font-semibold text-[#9aa596] mb-1.5">Шлем</div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {(Object.keys(HELMETS) as HelmetId[]).map((hId) => (
-                            <button
-                              key={hId}
-                              onClick={() => updateMemberField(selectedMember.id, 'helmet', hId)}
-                              className={`border py-1.5 px-2 text-xs text-left cursor-pointer truncate ${
-                                selectedMember.helmet === hId
-                                  ? 'border-[#7be495] bg-[#1a291f] text-white'
-                                  : 'border-white/12 bg-[#141a16] text-[#9aa596]'
-                              }`}
-                            >
-                              {HELMETS[hId].name}
-                            </button>
-                          ))}
+                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <div className="text-xs font-semibold text-[#9aa596] mb-1.5">Вооружение</div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(Object.keys(PRIMARY_WEAPONS) as PrimaryWeaponId[]).map((wId) => (
+                              <button
+                                key={wId}
+                                onClick={() => updateMemberField(selectedMember.id, 'weapon', wId)}
+                                className={`border py-1.5 px-2 text-xs text-left cursor-pointer truncate ${
+                                  selectedMember.weapon === wId
+                                    ? 'border-[#7be495] bg-[#1a291f] text-white'
+                                    : 'border-white/12 bg-[#141a16] text-[#9aa596]'
+                                }`}
+                              >
+                                {PRIMARY_WEAPONS[wId].name}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      </div>
 
-                      <div>
-                        <div className="text-xs font-semibold text-[#9aa596] mb-1.5">Бронежилет</div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {(Object.keys(VESTS) as VestId[]).map((vId) => (
-                            <button
-                              key={vId}
-                              onClick={() => updateMemberField(selectedMember.id, 'vest', vId)}
-                              className={`border py-1.5 px-2 text-xs text-left cursor-pointer truncate ${
-                                selectedMember.vest === vId
-                                  ? 'border-[#7be495] bg-[#1a291f] text-white'
-                                  : 'border-white/12 bg-[#141a16] text-[#9aa596]'
-                              }`}
-                            >
-                              {VESTS[vId].name}
-                            </button>
-                          ))}
+                        <div>
+                          <div className="text-xs font-semibold text-[#9aa596] mb-1.5">Шлем</div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(Object.keys(HELMETS) as HelmetId[]).map((hId) => (
+                              <button
+                                key={hId}
+                                onClick={() => updateMemberField(selectedMember.id, 'helmet', hId)}
+                                className={`border py-1.5 px-2 text-xs text-left cursor-pointer truncate ${
+                                  selectedMember.helmet === hId
+                                    ? 'border-[#7be495] bg-[#1a291f] text-white'
+                                    : 'border-white/12 bg-[#141a16] text-[#9aa596]'
+                                }`}
+                              >
+                                {HELMETS[hId].name}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      </div>
 
-                      <div>
-                        <div className="text-xs font-semibold text-[#9aa596] mb-1.5">Рюкзак</div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {(Object.keys(BACKPACKS) as BackpackId[]).map((bId) => (
-                            <button
-                              key={bId}
-                              onClick={() => updateMemberField(selectedMember.id, 'backpack', bId)}
-                              className={`border py-1.5 px-2 text-xs text-left cursor-pointer truncate ${
-                                selectedMember.backpack === bId
-                                  ? 'border-[#7be495] bg-[#1a291f] text-white'
-                                  : 'border-white/12 bg-[#141a16] text-[#9aa596]'
-                              }`}
-                            >
-                              {BACKPACKS[bId].name}
-                            </button>
-                          ))}
+                        <div>
+                          <div className="text-xs font-semibold text-[#9aa596] mb-1.5">Бронежилет</div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(Object.keys(VESTS) as VestId[]).map((vId) => (
+                              <button
+                                key={vId}
+                                onClick={() => updateMemberField(selectedMember.id, 'vest', vId)}
+                                className={`border py-1.5 px-2 text-xs text-left cursor-pointer truncate ${
+                                  selectedMember.vest === vId
+                                    ? 'border-[#7be495] bg-[#1a291f] text-white'
+                                    : 'border-white/12 bg-[#141a16] text-[#9aa596]'
+                                }`}
+                              >
+                                {VESTS[vId].name}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-xs font-semibold text-[#9aa596] mb-1.5">Рюкзак</div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(Object.keys(BACKPACKS) as BackpackId[]).map((bId) => (
+                              <button
+                                key={bId}
+                                onClick={() => updateMemberField(selectedMember.id, 'backpack', bId)}
+                                className={`border py-1.5 px-2 text-xs text-left cursor-pointer truncate ${
+                                  selectedMember.backpack === bId
+                                    ? 'border-[#7be495] bg-[#1a291f] text-white'
+                                    : 'border-white/12 bg-[#141a16] text-[#9aa596]'
+                                }`}
+                              >
+                                {BACKPACKS[bId].name}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 
@@ -1249,16 +1301,19 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* DOSSIER: STATS, ACHIEVEMENTS, JOURNAL */}
           {subView === 'dossier' && (
-            <div className="flex w-full max-w-6xl flex-col gap-4 border border-white/15 bg-[#0d120f]/95 p-6">
-              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+            <div className="flex w-full max-w-6xl flex-col gap-4 border border-white/15 bg-[#0c120e]/95 p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
                 <h2 className="font-display text-2xl font-bold text-white">
-                  Личное дело бойца и журнал операций
+                  ЛИЧНОЕ ДЕЛО БОЙЦА И ЖУРНАЛ ОПЕРАЦИЙ
                 </h2>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {(
                     [
                       ['stats', 'Статистика'],
-                      ['achievements', `Достижения (${save.achievements.length}/${ACHIEVEMENTS_CATALOG.length})`],
+                      [
+                        'achievements',
+                        `Достижения (${save.achievements.length}/${ACHIEVEMENTS_CATALOG.length})`,
+                      ],
                       ['journal', `Журнал (${save.journal.length})`],
                     ] as const
                   ).map(([id, label]) => (
@@ -1267,7 +1322,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       onClick={() => setDossierTab(id)}
                       className={`px-3.5 py-1.5 text-xs font-medium border cursor-pointer whitespace-nowrap ${
                         dossierTab === id
-                          ? 'border-[#7be495]/65 bg-[#18261d] text-white'
+                          ? 'border-[#7be495]/65 bg-[#17261c] text-white'
                           : 'border-white/12 bg-[#121814] text-[#9aa596] hover:text-white'
                       }`}
                     >
@@ -1278,7 +1333,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               </div>
 
               {dossierTab === 'stats' && (
-                <div className="grid grid-cols-2 gap-3 md:grid-cols-3 font-mono-tabular">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 font-mono-tabular">
                   {[
                     ['Ликвидировано целей', save.stats.totalKills],
                     ['Попаданий в голову', save.stats.headshots],
@@ -1312,7 +1367,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="flex items-center gap-1.5 text-xs font-semibold text-[#d9a441]">
+                          <span className="flex items-center gap-1.5 font-mono-tabular text-xs font-semibold text-[#d9a441]">
                             <Award className="h-3.5 w-3.5" />+{ach.xpReward} XP
                           </span>
                           {unlocked ? (
@@ -1342,7 +1397,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         className="flex flex-wrap items-center justify-between gap-2 border border-white/10 bg-[#121814] p-3.5"
                       >
                         <div>
-                          <div className="flex items-center gap-2 text-xs text-[#9aa596]">
+                          <div className="flex items-center gap-2 font-mono-tabular text-xs text-[#9aa596]">
                             <span>{entry.date}</span>
                             <span>·</span>
                             <span
@@ -1371,18 +1426,18 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* SETTINGS VIEW */}
           {subView === 'settings' && (
-            <div className="w-full max-w-3xl border border-white/15 bg-[#0e1310]/95 p-6">
+            <div className="w-full max-w-3xl border border-white/15 bg-[#0c120e]/95 p-4 sm:p-6">
               <div className="flex items-center justify-between border-b border-white/10 pb-3">
                 <h2 className="flex items-center gap-2 font-display text-2xl font-bold tracking-wide text-white">
                   <Sliders className="h-5 w-5 text-[#7be495]" />
-                  <span>Настройки графики, звука и боя</span>
+                  <span>НАСТРОЙКИ ГРАФИКИ, ЗВУКА И БОЯ</span>
                 </h2>
                 <button
                   onClick={() => {
                     if (inGameSettingsOnly && onCloseSettingsOnly) onCloseSettingsOnly();
                     else setSubView('home');
                   }}
-                  className="flex items-center gap-1 text-xs text-[#9aa596] hover:text-white cursor-pointer"
+                  className="flex items-center gap-1 text-xs text-[#9aa596] hover:text-white cursor-pointer whitespace-nowrap"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" /> Назад
                 </button>
@@ -1418,12 +1473,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
                 <div>
                   <label className="block text-xs text-[#9aa596] mb-1.5">Качество графики</label>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {(
                       [
                         ['low', 'Низкое'],
                         ['medium', 'Среднее'],
                         ['high', 'Высокое'],
+                        ['ultra', 'Ультра'],
                       ] as [GraphicsQuality, string][]
                     ).map(([val, label]) => (
                       <button
@@ -1458,7 +1514,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
                 <div>
                   <label className="flex justify-between text-xs text-[#9aa596] mb-1">
-                    <span>Чувствительность мыши</span>
+                    <span>Чувствительность обзора</span>
                     <span className="font-mono-tabular text-white">
                       {draftSettings.mouseSensitivity.toFixed(1)}
                     </span>
@@ -1557,7 +1613,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 </div>
               </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4">
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
                 <label className="flex items-center gap-2.5 text-sm text-[#cfd6cc] cursor-pointer">
                   <input
                     type="checkbox"
@@ -1567,14 +1623,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     }
                     className="accent-[#6fcf97]"
                   />
-                  <span>Эффекты осадков и капель</span>
+                  <span>Эффекты осадков и атмосферы</span>
                 </label>
 
                 <button
                   onClick={toggleFullscreen}
-                  className="border border-white/15 bg-[#161c18] px-4 py-2 text-xs font-medium text-white hover:bg-[#222c26] cursor-pointer"
+                  className="flex items-center gap-1.5 border border-white/15 bg-[#161c18] px-4 py-2 text-xs font-medium text-white hover:bg-[#222c26] cursor-pointer"
                 >
-                  Полный экран
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span>Полный экран</span>
                 </button>
               </div>
             </div>
@@ -1582,11 +1639,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* CONTROLS VIEW */}
           {subView === 'controls' && (
-            <div className="w-full max-w-4xl border border-white/15 bg-[#0e1310]/95 p-6">
+            <div className="w-full max-w-4xl border border-white/15 bg-[#0c120e]/95 p-4 sm:p-6">
               <div className="flex items-center justify-between border-b border-white/10 pb-3">
                 <h2 className="flex items-center gap-2 font-display text-2xl font-bold tracking-wide text-white">
                   <Shield className="h-5 w-5 text-[#7be495]" />
-                  <span>Управление и боевые механики</span>
+                  <span>УПРАВЛЕНИЕ И БОЕВЫЕ МЕХАНИКИ</span>
                 </h2>
                 <button
                   onClick={() => setSubView('home')}
@@ -1605,7 +1662,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   ['Пробел', 'Прыжок / Набор высоты (Ми-8 и БПЛА)'],
                   ['ЛКМ / ПКМ', 'Огонь (и пушка БТР) / Прицел (Зум, метка на БПЛА)'],
                   ['R / B / I', 'Перезарядка / Режим огня / Осмотр оружия'],
-                  ['1 / 2 / 3', 'Основное / Пистолет / Планшет БПЛА'],
+                  ['1–5', 'Основное / Пистолет / Планшет / Лопата / Стройка'],
                   ['V / H', 'Бросить гранату / Применить аптечку'],
                   ['L / N', 'Тактический фонарь / Прибор ночного видения (ПНВ)'],
                   ['E', 'Взаимодействие (техника, двери, РЭБ, ящики, помощь)'],
@@ -1617,10 +1674,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 ].map(([key, label]) => (
                   <div
                     key={key}
-                    className="flex items-center justify-between border-b border-white/8 py-1.5"
+                    className="flex items-center justify-between border-b border-white/8 py-1.5 gap-3"
                   >
                     <span className="text-[#cfd6cc]">{label}</span>
-                    <span className="font-mono-tabular font-semibold text-[#d9a441]">{key}</span>
+                    <span className="font-mono-tabular font-semibold text-[#d9a441] shrink-0">
+                      {key}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -1628,13 +1687,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           )}
         </main>
 
-        {/* Quiet bottom line */}
-        <footer className="flex items-center justify-between border-t border-white/10 pt-3 text-xs text-[#7d877a]">
-          <span>
+        {/* Subtle Footer */}
+        <footer className="flex items-center justify-between gap-4 border-t border-white/10 pt-2.5 text-xs text-[#7d877a] shrink-0">
+          <span className="truncate">
             11 карт: Лес · Каньон · Деревня · Город · База · Промзона · Перевал · Поля · Порт · Аэродром · Вокзал
           </span>
-          <span className="font-mono-tabular">
-            Пройдено кампании: {save.completedMissions.length} / {MISSIONS.length}
+          <span className="font-mono-tabular whitespace-nowrap shrink-0">
+            Кампания: {save.completedMissions.length}/{MISSIONS.length}
           </span>
         </footer>
       </div>

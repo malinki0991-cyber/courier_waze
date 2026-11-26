@@ -27,7 +27,17 @@ import {
   mapLegacyUniformToCamo,
   mapVestToLegacy,
   sanitizeCharacterCustomization,
+  type CamoPatternId,
+  type CharacterCustomization,
+  type EyewearStyleId,
+  type FacialDetailId,
+  type SkinToneId,
 } from '../src/shared/character.ts';
+import {
+  groundHeightAt,
+  MAP_BUILDING_FOOTPRINTS,
+  type BuildingFootprint,
+} from '../src/game/terrain.ts';
 import {
   CLIENT_PROTOCOL_VERSION,
   MULTIPLAYER_MODES,
@@ -40,6 +50,7 @@ import {
   type MultiplayerModeId,
   type OnlineDirectoryPlayer,
   type RemoteAnimMode,
+  type RemotePlayerTransform,
   type RoomFlyingObjectState,
   type RoomSnapshot,
   type ServerListItem,
@@ -166,6 +177,46 @@ interface ServerPlayer {
   msgCount: number;
 }
 
+interface ServerBot {
+  id: string;
+  callsign: string;
+  team: TeamId;
+  loadout: PlayerLoadout;
+  variantSeed: number;
+  kills: number;
+  deaths: number;
+  score: number;
+  hp: number;
+  maxHp: number;
+  armor: number;
+  maxArmor: number;
+  alive: boolean;
+  respawnAt: number | null;
+  spawnProtectedUntil: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  stance: PlayerStance;
+  animMode: RemoteAnimMode;
+  weaponSlot: WeaponSlot;
+  flashlightOn: boolean;
+  patrolAnchorX: number;
+  patrolAnchorZ: number;
+  goalX: number;
+  goalZ: number;
+  strafeSign: number;
+  strafeSwitchAt: number;
+  nextFireAt: number;
+  targetId: string | null;
+  lastPosX?: number;
+  lastPosZ?: number;
+  stuckTimer?: number;
+}
+
+type ServerWeatherKind = 'clear' | 'mist' | 'overcast' | 'rain' | 'storm';
+
 interface ServerRoom {
   id: string;
   name: string;
@@ -185,15 +236,25 @@ interface ServerRoom {
   teamScores: { alpha: number; bravo: number };
   capturePoints: CapturePointNetState[];
   playerIds: string[];
+  bots: ServerBot[];
+  coopWave: number;
+  lastScoreSyncAt: number;
   doors: Record<string, boolean>;
+  worldToggles: Record<string, boolean>;
   collectedPickups: Map<string, number>;
   placedObjects: PlacedWorldObject[];
   terrainMods: TerrainModification[];
   buildingDamages: BuildingDamageMark[];
+  damagedProps: Map<string, number>;
   destroyedProps: Set<string>;
   collectedWrecks: Set<string>;
   physicsProps: Map<string, PhysicsPropState>;
   flyingStates: Map<string, RoomFlyingObjectState>;
+  worldTimeOfDay: number;
+  worldWeather: ServerWeatherKind;
+  worldWetness: number;
+  nextWeatherSwitchAt: number;
+  nextEnvSyncAt: number;
   lastTickAt: number;
 }
 
@@ -382,6 +443,127 @@ function buildCapturePoints(mode: MultiplayerModeId): CapturePointNetState[] {
     { id: 'cp-b', label: 'Рубеж Б (Центр)', x: 6, z: 4, radius: 15, owner: 'neutral', progress: 0 },
     { id: 'cp-c', label: 'Рубеж В (Север)', x: -6, z: 48, radius: 14, owner: 'neutral', progress: 0 },
   ];
+}
+
+const BOT_CALLSIGNS_ALPHA = [
+  'Грач',
+  'Стриж',
+  'Кобальт',
+  'Кедр',
+  'Соболь',
+  'Вектор',
+];
+
+const BOT_CALLSIGNS_BRAVO = [
+  'Коршун',
+  'Скиф',
+  'Волк',
+  'Рысь',
+  'Булат',
+  'Гром',
+  'Тайга',
+  'Бастион',
+  'Вихрь',
+];
+
+function buildBotLoadout(seed: number, team: TeamId, mode: MultiplayerModeId): PlayerLoadout {
+  const primaries: PrimaryWeaponId[] = ['ak12m', 'val', 'pkp', 'svd'];
+  const primary = primaries[seed % primaries.length];
+  const helmets: PlayerLoadout['helmet'][] = ['pasgt', 'fast_nvg', 'altyn', 'boonie'];
+  const vests: PlayerLoadout['vest'][] = ['light_rig', 'plate_6b45', 'heavy_jugg'];
+  const camos: CamoPatternId[] =
+    team === 'alpha'
+      ? ['emr_flora', 'olive_drab', 'multicam']
+      : ['ranger_green', 'urban_gray', 'desert_tan'];
+  const baseChar: CharacterCustomization = {
+    ...CHARACTER_CLASSES[primary === 'svd' ? 'sniper' : primary === 'pkp' ? 'engineer' : 'assault']
+      .defaultCharacter,
+  };
+  const helmetPick = helmets[(seed + (team === 'bravo' ? 1 : 0)) % helmets.length];
+  const vestPick = vests[(seed + (primary === 'pkp' ? 2 : 0)) % vests.length];
+  const camoPick = camos[seed % camos.length];
+  const skinTones: SkinToneId[] = ['fair', 'olive', 'tan', 'bronze'];
+  const eyewearList: EyewearStyleId[] = ['none', 'goggles_clear', 'goggles_smoke', 'ballistic_glasses'];
+  const faceDetails: FacialDetailId[] = ['clean', 'stubble', 'beard', 'camo_paint'];
+
+  const char: CharacterCustomization = {
+    ...baseChar,
+    skinTone: skinTones[seed % skinTones.length],
+    camoPattern: camoPick,
+    eyewear: eyewearList[(seed + 1) % eyewearList.length],
+    facialDetail: faceDetails[seed % faceDetails.length],
+    helmet: mapLegacyToHelmet(helmetPick).helmet,
+    headwear: mapLegacyToHelmet(helmetPick).headwear,
+    vest: vestPick,
+    backpack: primary === 'pkp' ? 'ammo_carrier' : 'assault_25l',
+  };
+
+  return {
+    name: mode.startsWith('coop') && team === 'bravo' ? 'Штурмовик противника' : 'Боец ИИ',
+    primary,
+    secondary: seed % 2 === 0 ? 'pya' : 'aps',
+    optic: primary === 'svd' ? 'acog' : seed % 3 === 0 ? 'holo' : 'iron',
+    uniform: mapCamoToLegacyUniform(camoPick),
+    helmet: helmetPick,
+    vest: vestPick,
+    backpack: primary === 'pkp' ? 'ammo_carrier' : 'assault_25l',
+    gadget: 'recon_drone',
+    character: char,
+  };
+}
+
+function pushOutFromFootprints(
+  x: number,
+  z: number,
+  radius: number,
+  footprints: BuildingFootprint[]
+): { x: number; z: number } {
+  let rx = clamp(x, -152, 152);
+  let rz = clamp(z, -152, 152);
+  for (let i = 0; i < footprints.length; i++) {
+    const b = footprints[i];
+    const hw = b.w * 0.5 + radius + 0.6;
+    const hd = b.d * 0.5 + radius + 0.6;
+    const dx = rx - b.x;
+    const dz = rz - b.z;
+    if (Math.abs(dx) < hw && Math.abs(dz) < hd) {
+      const overlapX = hw - Math.abs(dx);
+      const overlapZ = hd - Math.abs(dz);
+      if (overlapX < overlapZ) {
+        rx += dx >= 0 ? overlapX : -overlapX;
+      } else {
+        rz += dz >= 0 ? overlapZ : -overlapZ;
+      }
+    }
+  }
+  return { x: rx, z: rz };
+}
+
+function segmentBlockedByBuildings(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  footprints: BuildingFootprint[]
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1) return false;
+  const steps = Math.min(28, Math.max(4, Math.ceil(dist / 3.5)));
+  for (let s = 1; s < steps; s++) {
+    const t = s / steps;
+    const px = ax + dx * t;
+    const pz = az + dz * t;
+    for (let i = 0; i < footprints.length; i++) {
+      const b = footprints[i];
+      if (b.ruined) continue;
+      if (Math.abs(px - b.x) < b.w * 0.45 && Math.abs(pz - b.z) < b.d * 0.45) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export class RoomManager {
@@ -749,8 +931,17 @@ export class RoomManager {
       case 'env_building_damage':
         this.handleEnvBuildingDamage(player, msg.mark);
         break;
+      case 'env_prop_damaged':
+        this.handleEnvPropDamaged(player, msg.propId, msg.hpRatio);
+        break;
       case 'env_prop_destroyed':
         this.handleEnvPropDestroyed(player, msg.propId);
+        break;
+      case 'world_interact_toggle':
+        this.handleWorldInteractToggle(player, msg.interactId, Boolean(msg.state));
+        break;
+      case 'class_ability_used':
+        this.handleClassAbilityUsed(player, msg);
         break;
       case 'env_physics_prop_update':
         this.handleEnvPhysicsProp(player, msg.prop);
@@ -963,15 +1154,25 @@ export class RoomManager {
       teamScores: { alpha: 0, bravo: 0 },
       capturePoints: buildCapturePoints(mode),
       playerIds: [player.id],
+      bots: [],
+      coopWave: 1,
+      lastScoreSyncAt: 0,
       doors: {},
+      worldToggles: {},
       collectedPickups: new Map(),
       placedObjects: [],
       terrainMods: [],
       buildingDamages: [],
+      damagedProps: new Map(),
       destroyedProps: new Set(),
       collectedWrecks: new Set(),
       physicsProps: new Map(),
       flyingStates: createDefaultFlyingStatesMap(),
+      worldTimeOfDay: 11.2,
+      worldWeather: 'clear',
+      worldWetness: 0,
+      nextWeatherSwitchAt: Date.now() + 55_000,
+      nextEnvSyncAt: Date.now() + 2_000,
       lastTickAt: Date.now(),
     };
 
@@ -1086,6 +1287,19 @@ export class RoomManager {
     });
 
     if (room.status === 'in_game') {
+      if (room.mode === 'tdm' || room.mode === 'domination') {
+        // Retire one bot from the joining player's team if total team size exceeds 4
+        const teamHumans = room.playerIds.filter((pid) => this.players.get(pid)?.team === player.team).length;
+        const teamBots = room.bots.filter((b) => b.team === player.team);
+        if (teamHumans + teamBots.length > 4 && teamBots.length > 0) {
+          const removeId = teamBots[teamBots.length - 1].id;
+          room.bots = room.bots.filter((b) => b.id !== removeId);
+        }
+      } else if (room.mode === 'ffa') {
+        if (room.playerIds.length + room.bots.length > 6 && room.bots.length > 0) {
+          room.bots.pop();
+        }
+      }
       const spawn = getSpawnPoint(room.mode, player.team, room.playerIds.length - 1);
       this.resetPlayerCombatState(player, spawn);
       this.sendToPlayer(player, {
@@ -1181,9 +1395,19 @@ export class RoomManager {
     room.matchTimeRemaining = modeMeta.durationSec;
     room.teamScores = { alpha: 0, bravo: 0 };
     room.capturePoints = buildCapturePoints(room.mode);
+    room.coopWave = 1;
+    room.lastScoreSyncAt = Date.now();
     room.doors = {};
+    room.worldToggles = {};
     room.collectedPickups.clear();
+    room.damagedProps.clear();
+    room.worldTimeOfDay = 10.5;
+    room.worldWeather = 'clear';
+    room.worldWetness = 0;
+    room.nextWeatherSwitchAt = Date.now() + 45_000;
+    room.nextEnvSyncAt = Date.now() + 2_000;
     room.flyingStates = createDefaultFlyingStatesMap();
+    this.populateRoomBots(room);
 
     const roomSnapshot = this.serializeRoom(room);
     room.playerIds.forEach((pid, idx) => {
@@ -1209,6 +1433,7 @@ export class RoomManager {
     if (!room || room.hostId !== player.id) return;
     room.status = 'lobby';
     room.matchStartedAt = null;
+    room.bots = [];
     this.broadcastRoomUpdate(room);
   }
 
@@ -1313,14 +1538,15 @@ export class RoomManager {
     const room = this.rooms.get(attacker.roomId);
     if (!room || room.status !== 'in_game') return;
 
-    const victim = this.players.get(msg.targetPlayerId);
-    if (!victim || victim.roomId !== room.id || victim.id === attacker.id || !victim.alive) {
+    const victim = this.findRoomCombatant(room, msg.targetPlayerId);
+    if (!victim || victim.id === attacker.id || !victim.alive) {
       return;
     }
 
     const modeMeta = MULTIPLAYER_MODES.find((m) => m.id === room.mode);
-    if (modeMeta?.isCoop) return; // No PvP friendly fire in Co-op
-    if (modeMeta?.teamBased && victim.team === attacker.team) return; // No friendly fire in TDM/Dom
+    if (room.mode !== 'ffa' && victim.team === attacker.team) {
+      return; // No friendly fire on same team (also blocks Co-op alpha-vs-alpha)
+    }
 
     const now = Date.now();
     if (now < victim.spawnProtectedUntil) return;
@@ -1337,6 +1563,33 @@ export class RoomManager {
     if (dist > spec.range + 12) return;
 
     const rawDamage = spec.damage * (msg.isHeadshot ? spec.headshotMult : 1.0);
+    this.applyDamageToCombatant(
+      room,
+      attacker,
+      victim,
+      rawDamage,
+      Boolean(msg.isHeadshot),
+      msg.weaponId,
+      modeMeta?.isCoop ?? false
+    );
+  }
+
+  private findRoomCombatant(room: ServerRoom, id: string): (ServerPlayer | ServerBot) | undefined {
+    const hp = this.players.get(id);
+    if (hp && hp.roomId === room.id) return hp;
+    return room.bots.find((b) => b.id === id);
+  }
+
+  private applyDamageToCombatant(
+    room: ServerRoom,
+    attacker: ServerPlayer | ServerBot,
+    victim: ServerPlayer | ServerBot,
+    rawDamage: number,
+    isHeadshot: boolean,
+    weaponId: string,
+    isCoop: boolean
+  ): void {
+    const now = Date.now();
     let hpDmg = rawDamage;
     if (victim.armor > 0) {
       const absorbed = Math.min(victim.armor, rawDamage * 0.55);
@@ -1353,7 +1606,7 @@ export class RoomManager {
       hp: victim.hp,
       armor: Math.round(victim.armor),
       damage: Math.round(hpDmg),
-      isHeadshot: Boolean(msg.isHeadshot),
+      isHeadshot,
       sourceX: attacker.x,
       sourceZ: attacker.z,
     });
@@ -1361,14 +1614,20 @@ export class RoomManager {
     if (victim.hp <= 0) {
       victim.alive = false;
       victim.deaths += 1;
-      victim.respawnAt = now + RESPAWN_DELAY_MS;
+      const isBotVictim = victim.id.startsWith('bot-');
+      victim.respawnAt =
+        room.mode === 'coop_defense' && isBotVictim && victim.team === 'bravo'
+          ? null
+          : now + RESPAWN_DELAY_MS;
       attacker.kills += 1;
-      attacker.score += msg.isHeadshot ? 125 : 100;
+      attacker.score += isHeadshot ? 125 : 100;
 
       if (room.mode === 'tdm') {
         room.teamScores[attacker.team] += 1;
       } else if (room.mode === 'domination') {
         room.teamScores[attacker.team] += 5;
+      } else if (isCoop && victim.team === 'bravo') {
+        room.teamScores.alpha += 15;
       }
 
       this.broadcastToRoom(room, {
@@ -1379,12 +1638,16 @@ export class RoomManager {
         attackerId: attacker.id,
         attackerCallsign: attacker.callsign,
         attackerTeam: attacker.team,
-        weaponId: msg.weaponId,
-        isHeadshot: Boolean(msg.isHeadshot),
+        weaponId,
+        isHeadshot,
         respawnDelaySec: RESPAWN_DELAY_MS / 1000,
       });
 
       this.checkWinConditions(room);
+      if (now - room.lastScoreSyncAt > 800) {
+        room.lastScoreSyncAt = now;
+        this.broadcastRoomUpdate(room);
+      }
     }
   }
 
@@ -1571,16 +1834,92 @@ export class RoomManager {
     });
   }
 
+  private handleEnvPropDamaged(player: ServerPlayer, rawPropId: string, rawRatio: number): void {
+    if (!player.roomId) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const propId = sanitizeText(rawPropId, 64);
+    if (!propId || room.destroyedProps.has(propId)) return;
+    const hpRatio = Number(clamp(Number(rawRatio) || 0.5, 0.05, 0.99).toFixed(2));
+    if (room.damagedProps.size < 160) room.damagedProps.set(propId, hpRatio);
+    this.broadcastToRoomExcept(room, player.id, {
+      type: 'env_prop_damaged_sync',
+      propId,
+      hpRatio,
+    });
+  }
+
   private handleEnvPropDestroyed(player: ServerPlayer, rawPropId: string): void {
     if (!player.roomId) return;
     const room = this.rooms.get(player.roomId);
     if (!room || room.status !== 'in_game') return;
     const propId = sanitizeText(rawPropId, 64);
     if (!propId || room.destroyedProps.has(propId)) return;
+    room.damagedProps.delete(propId);
     if (room.destroyedProps.size < 120) room.destroyedProps.add(propId);
     this.broadcastToRoomExcept(room, player.id, {
       type: 'env_prop_destroyed_sync',
       propId,
+    });
+  }
+
+  private handleWorldInteractToggle(
+    player: ServerPlayer,
+    rawInteractId: string,
+    state: boolean
+  ): void {
+    if (!player.roomId || !player.alive) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const interactId = sanitizeText(rawInteractId, 64);
+    if (!interactId) return;
+    room.worldToggles[interactId] = state;
+    this.broadcastToRoom(room, {
+      type: 'world_interact_updated',
+      interactId,
+      state,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleClassAbilityUsed(
+    player: ServerPlayer,
+    msg: Extract<ClientWsMessage, { type: 'class_ability_used' }>
+  ): void {
+    if (!player.roomId || !player.alive) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const classId = sanitizeText(msg.classId, 24, 'assault');
+    const ax = Number(clamp(Number(msg.x) || player.x, -165, 165).toFixed(2));
+    const ay = Number(clamp(Number(msg.y) || player.y, -10, 80).toFixed(2));
+    const az = Number(clamp(Number(msg.z) || player.z, -165, 165).toFixed(2));
+
+    // Apply authoritative team heal / armor aura in team & coop modes
+    if (room.mode !== 'ffa' && (classId === 'medic' || classId === 'support' || classId === 'commander')) {
+      for (const pid of room.playerIds) {
+        const ally = this.players.get(pid);
+        if (!ally || !ally.alive || ally.team !== player.team) continue;
+        if (Math.hypot(ally.x - ax, ally.z - az) <= 18) {
+          if (classId === 'medic') {
+            ally.hp = Math.min(ally.maxHp, ally.hp + 38);
+          } else if (classId === 'support') {
+            ally.armor = Math.min(ally.maxArmor + 20, ally.armor + 22);
+          } else {
+            ally.hp = Math.min(ally.maxHp, ally.hp + 15);
+          }
+        }
+      }
+    }
+
+    this.broadcastToRoom(room, {
+      type: 'class_ability_synced',
+      playerId: player.id,
+      callsign: player.callsign,
+      team: player.team,
+      classId,
+      x: ax,
+      y: ay,
+      z: az,
     });
   }
 
@@ -1690,7 +2029,9 @@ export class RoomManager {
     room.placedObjects = [];
     room.terrainMods = [];
     room.buildingDamages = [];
+    room.damagedProps.clear();
     room.destroyedProps.clear();
+    room.worldToggles = {};
     room.collectedWrecks.clear();
     room.physicsProps.clear();
     room.flyingStates = createDefaultFlyingStatesMap();
@@ -1786,6 +2127,470 @@ export class RoomManager {
     });
   }
 
+  private populateRoomBots(room: ServerRoom): void {
+    room.bots = [];
+    const footprints = MAP_BUILDING_FOOTPRINTS[room.mapId] ?? [];
+    const spawnBot = (
+      idx: number,
+      team: TeamId,
+      callsign: string,
+      x: number,
+      z: number,
+      yaw: number,
+      patrolX = x,
+      patrolZ = z
+    ): ServerBot => {
+      const seed = (idx * 7919 + Math.floor(Math.random() * 500)) & 0xffff;
+      const safe = pushOutFromFootprints(x, z, 0.7, footprints);
+      const y = groundHeightAt(safe.x, safe.z, room.mapId);
+      const loadout = buildBotLoadout(seed, team, room.mode);
+      const maxArmor = getArmorForLoadout(loadout);
+      const isHeavyCoop = room.mode === 'coop_defense' && team === 'bravo';
+      return {
+        id: `bot-${room.mode}-${idx}-${crypto.randomBytes(2).toString('hex')}`,
+        callsign,
+        team,
+        loadout,
+        variantSeed: seed,
+        kills: 0,
+        deaths: 0,
+        score: 0,
+        hp: isHeavyCoop ? 95 + Math.min(40, room.coopWave * 8) : 100,
+        maxHp: isHeavyCoop ? 95 + Math.min(40, room.coopWave * 8) : 100,
+        armor: maxArmor,
+        maxArmor,
+        alive: true,
+        respawnAt: null,
+        spawnProtectedUntil: Date.now() + 1200,
+        x: safe.x,
+        y,
+        z: safe.z,
+        yaw,
+        pitch: 0,
+        stance: 'stand',
+        animMode: 'idle',
+        weaponSlot: 'rifle',
+        flashlightOn: false,
+        patrolAnchorX: patrolX,
+        patrolAnchorZ: patrolZ,
+        goalX: patrolX,
+        goalZ: patrolZ,
+        strafeSign: idx % 2 === 0 ? 1 : -1,
+        strafeSwitchAt: Date.now() + 1800 + (idx % 4) * 500,
+        nextFireAt: Date.now() + 1400 + idx * 180,
+        targetId: null,
+      };
+    };
+
+    if (room.mode === 'coop_defense') {
+      const waveCount = Math.min(10, 5 + room.coopWave);
+      for (let i = 0; i < waveCount; i++) {
+        const angle = ((i / Math.max(1, waveCount - 1)) - 0.5) * 1.9;
+        const bx = Math.sin(angle) * 44;
+        const bz = 54 + Math.cos(angle) * 28;
+        room.bots.push(
+          spawnBot(
+            i,
+            'bravo',
+            `${BOT_CALLSIGNS_BRAVO[i % BOT_CALLSIGNS_BRAVO.length]}-${room.coopWave}.${i + 1}`,
+            bx,
+            bz,
+            Math.PI,
+            0,
+            -38
+          )
+        );
+      }
+      if (room.playerIds.length <= 1) {
+        room.bots.push(spawnBot(90, 'alpha', 'Грач (Прикрытие)', -9, -68, 0, -9, -56));
+      }
+    } else if (room.mode === 'coop_patrol') {
+      const patrolAnchors = [
+        { x: -24, z: -12 },
+        { x: 24, z: 18 },
+        { x: -12, z: 54 },
+        { x: 22, z: 62 },
+        { x: -34, z: 32 },
+        { x: 8, z: -24 },
+        { x: 0, z: 76 },
+      ];
+      patrolAnchors.forEach((anc, i) => {
+        room.bots.push(
+          spawnBot(
+            i,
+            'bravo',
+            `${BOT_CALLSIGNS_BRAVO[i % BOT_CALLSIGNS_BRAVO.length]}-${i + 1}`,
+            anc.x + ((i % 2) * 8 - 4),
+            anc.z + (((i + 1) % 2) * 8 - 4),
+            i * 0.9,
+            anc.x,
+            anc.z
+          )
+        );
+      });
+      if (room.playerIds.length <= 1) {
+        room.bots.push(spawnBot(91, 'alpha', 'Кедр (Ведомый)', -8, -70, 0, -6, -48));
+      }
+    } else if (room.mode === 'tdm' || room.mode === 'domination') {
+      const alphaHumans = room.playerIds.filter((pid) => this.players.get(pid)?.team === 'alpha').length;
+      const bravoHumans = room.playerIds.filter((pid) => this.players.get(pid)?.team === 'bravo').length;
+      const alphaBots = Math.max(0, 4 - alphaHumans);
+      const bravoBots = Math.max(0, 4 - bravoHumans);
+      for (let i = 0; i < alphaBots; i++) {
+        const sp = getSpawnPoint(room.mode, 'alpha', alphaHumans + i);
+        room.bots.push(
+          spawnBot(i, 'alpha', BOT_CALLSIGNS_ALPHA[i % BOT_CALLSIGNS_ALPHA.length], sp.x, sp.z, sp.yaw, 0, 0)
+        );
+      }
+      for (let i = 0; i < bravoBots; i++) {
+        const sp = getSpawnPoint(room.mode, 'bravo', bravoHumans + i);
+        room.bots.push(
+          spawnBot(20 + i, 'bravo', BOT_CALLSIGNS_BRAVO[i % BOT_CALLSIGNS_BRAVO.length], sp.x, sp.z, sp.yaw, 0, 0)
+        );
+      }
+    } else if (room.mode === 'ffa') {
+      const botCount = Math.max(0, 6 - room.playerIds.length);
+      for (let i = 0; i < botCount; i++) {
+        const sp = getSpawnPoint('ffa', 'alpha', room.playerIds.length + i);
+        room.bots.push(
+          spawnBot(i, 'bravo', BOT_CALLSIGNS_BRAVO[i % BOT_CALLSIGNS_BRAVO.length], sp.x, sp.z, sp.yaw, sp.x * 0.4, sp.z * 0.4)
+        );
+      }
+    }
+  }
+
+  private spawnCoopDefenseNextWave(room: ServerRoom): void {
+    room.coopWave += 1;
+    room.teamScores.alpha += 25;
+    const wave = room.coopWave;
+    const waveCount = Math.min(11, 5 + wave);
+    const footprints = MAP_BUILDING_FOOTPRINTS[room.mapId] ?? [];
+    const bravoBots: ServerBot[] = [];
+    for (let i = 0; i < waveCount; i++) {
+      const angle = ((i / Math.max(1, waveCount - 1)) - 0.5) * 2.1;
+      const rawX = Math.sin(angle) * 48;
+      const rawZ = 56 + Math.cos(angle) * 32;
+      const safe = pushOutFromFootprints(rawX, rawZ, 0.7, footprints);
+      const seed = (wave * 3571 + i * 7919) & 0xffff;
+      const loadout = buildBotLoadout(seed, 'bravo', room.mode);
+      const maxArmor = getArmorForLoadout(loadout);
+      const maxHp = 95 + Math.min(45, wave * 8);
+      bravoBots.push({
+        id: `bot-coop_defense-w${wave}-${i}-${crypto.randomBytes(2).toString('hex')}`,
+        callsign: `${BOT_CALLSIGNS_BRAVO[(i + wave) % BOT_CALLSIGNS_BRAVO.length]}-${wave}.${i + 1}`,
+        team: 'bravo',
+        loadout,
+        variantSeed: seed,
+        kills: 0,
+        deaths: 0,
+        score: 0,
+        hp: maxHp,
+        maxHp,
+        armor: maxArmor,
+        maxArmor,
+        alive: true,
+        respawnAt: null,
+        spawnProtectedUntil: Date.now() + 1200,
+        x: safe.x,
+        y: groundHeightAt(safe.x, safe.z, room.mapId),
+        z: safe.z,
+        yaw: Math.PI,
+        pitch: 0,
+        stance: 'stand',
+        animMode: 'run',
+        weaponSlot: 'rifle',
+        flashlightOn: false,
+        patrolAnchorX: 0,
+        patrolAnchorZ: -38,
+        goalX: 0,
+        goalZ: -38,
+        strafeSign: i % 2 === 0 ? 1 : -1,
+        strafeSwitchAt: Date.now() + 2000,
+        nextFireAt: Date.now() + 1800 + i * 160,
+        targetId: null,
+      });
+    }
+    // Keep any existing alpha wingman bots, replace bravo wave bots
+    room.bots = [...room.bots.filter((b) => b.team === 'alpha'), ...bravoBots];
+    this.broadcastSystemChat(
+      room,
+      `Волна ${wave}: противник выдвигается с северного сектора (+25 очков команде).`
+    );
+    this.broadcastRoomUpdate(room);
+    this.checkWinConditions(room);
+  }
+
+  private stepRoomBots(room: ServerRoom, dt: number, now: number): void {
+    if (room.bots.length === 0) return;
+    const footprints = MAP_BUILDING_FOOTPRINTS[room.mapId] ?? [];
+    const modeMeta = MULTIPLAYER_MODES.find((m) => m.id === room.mode);
+    const isCoop = Boolean(modeMeta?.isCoop);
+
+    // Check Co-op Defense wave clear
+    if (room.mode === 'coop_defense') {
+      const aliveHostiles = room.bots.some((b) => b.team === 'bravo' && b.alive);
+      if (!aliveHostiles) {
+        this.spawnCoopDefenseNextWave(room);
+      }
+    }
+
+    // Build flat combatant list for target acquisition
+    const combatants: Array<ServerPlayer | ServerBot> = [];
+    for (const pid of room.playerIds) {
+      const p = this.players.get(pid);
+      if (p && p.alive) combatants.push(p);
+    }
+    for (const b of room.bots) {
+      if (b.alive) combatants.push(b);
+    }
+
+    for (let i = 0; i < room.bots.length; i++) {
+      const bot = room.bots[i];
+      if (!bot.alive) {
+        if (bot.respawnAt !== null && now >= bot.respawnAt) {
+          const sp =
+            room.mode === 'coop_patrol'
+              ? {
+                  x: bot.patrolAnchorX + (Math.random() - 0.5) * 14,
+                  y: 1.5,
+                  z: bot.patrolAnchorZ + (Math.random() - 0.5) * 14,
+                  yaw: Math.random() * Math.PI * 2,
+                }
+              : getSpawnPoint(room.mode, bot.team, i + Math.floor(Math.random() * 5));
+          const safe = pushOutFromFootprints(sp.x, sp.z, 0.7, footprints);
+          bot.x = safe.x;
+          bot.z = safe.z;
+          bot.y = groundHeightAt(safe.x, safe.z, room.mapId);
+          bot.yaw = sp.yaw;
+          bot.hp = bot.maxHp;
+          bot.armor = bot.maxArmor;
+          bot.alive = true;
+          bot.respawnAt = null;
+          bot.spawnProtectedUntil = now + 1500;
+          bot.animMode = 'idle';
+          this.broadcastToRoom(room, {
+            type: 'player_respawned',
+            playerId: bot.id,
+            x: bot.x,
+            y: bot.y,
+            z: bot.z,
+            yaw: bot.yaw,
+            hp: bot.hp,
+            armor: bot.armor,
+          });
+        }
+        continue;
+      }
+
+      // Find nearest hostile combatant
+      let nearestTarget: (ServerPlayer | ServerBot) | null = null;
+      let nearestDist = Infinity;
+      let nearestClear = false;
+      for (let c = 0; c < combatants.length; c++) {
+        const cand = combatants[c];
+        if (cand.id === bot.id) continue;
+        if (room.mode !== 'ffa' && cand.team === bot.team) continue;
+        const d = Math.hypot(cand.x - bot.x, cand.z - bot.z);
+        if (d < nearestDist) {
+          const blocked = d > 6 && segmentBlockedByBuildings(bot.x, bot.z, cand.x, cand.z, footprints);
+          if (!blocked || !nearestTarget) {
+            nearestDist = d;
+            nearestTarget = cand;
+            nearestClear = !blocked;
+          }
+        }
+      }
+
+      // If current nearest is blocked, scan once for a clear visible target within 65m
+      if (nearestTarget && !nearestClear) {
+        let bestVisDist = Infinity;
+        for (let c = 0; c < combatants.length; c++) {
+          const cand = combatants[c];
+          if (cand.id === bot.id) continue;
+          if (room.mode !== 'ffa' && cand.team === bot.team) continue;
+          const d = Math.hypot(cand.x - bot.x, cand.z - bot.z);
+          if (d < 68 && d < bestVisDist && !segmentBlockedByBuildings(bot.x, bot.z, cand.x, cand.z, footprints)) {
+            bestVisDist = d;
+            nearestTarget = cand;
+            nearestDist = d;
+            nearestClear = true;
+          }
+        }
+      }
+
+      if (now >= bot.strafeSwitchAt) {
+        bot.strafeSign *= -1;
+        bot.strafeSwitchAt = now + 1400 + Math.random() * 1900;
+      }
+
+      let desiredMoveX = 0;
+      let desiredMoveZ = 0;
+      let targetYaw = bot.yaw;
+      let targetPitch = 0;
+      let moveSpeed = 3.2;
+
+      const engaged =
+        nearestTarget !== null &&
+        (nearestDist < (room.mode === 'coop_patrol' ? 54 : 82) || nearestClear);
+
+      if (engaged && nearestTarget) {
+        const dx = nearestTarget.x - bot.x;
+        const dz = nearestTarget.z - bot.z;
+        const len = Math.hypot(dx, dz) || 1;
+        targetYaw = Math.atan2(-dx, -dz);
+        targetPitch = clamp(Math.atan2((nearestTarget.y + 1.35) - (bot.y + 1.45), len), -0.65, 0.65);
+
+        const idealDist = bot.loadout.primary === 'svd' ? 34 : 21;
+        if (!nearestClear || len > idealDist + 8) {
+          desiredMoveX = dx / len;
+          desiredMoveZ = dz / len;
+          moveSpeed = len > 36 ? 4.9 : 3.5;
+          // Add slight lateral weave while advancing
+          desiredMoveX += (-dz / len) * 0.25 * bot.strafeSign;
+          desiredMoveZ += (dx / len) * 0.25 * bot.strafeSign;
+        } else if (len < 10) {
+          desiredMoveX = -dx / len + (-dz / len) * 0.55 * bot.strafeSign;
+          desiredMoveZ = -dz / len + (dx / len) * 0.55 * bot.strafeSign;
+          moveSpeed = 3.1;
+        } else {
+          // Strafe at engagement range
+          desiredMoveX = (-dz / len) * bot.strafeSign;
+          desiredMoveZ = (dx / len) * bot.strafeSign;
+          moveSpeed = 2.6;
+        }
+
+        // Fire burst at target if line of fire is clear & within weapon envelope
+        const spec = SERVER_WEAPON_SPECS[bot.loadout.primary];
+        if (
+          nearestClear &&
+          len <= Math.min(76, spec.range * 0.38) &&
+          now >= bot.nextFireAt &&
+          now >= nearestTarget.spawnProtectedUntil
+        ) {
+          const shotInterval =
+            bot.loadout.primary === 'svd'
+              ? 1350 + Math.random() * 650
+              : 420 + Math.random() * 520;
+          bot.nextFireAt = now + shotInterval;
+
+          const ox = bot.x + Math.sin(targetYaw) * -0.45;
+          const oy = bot.y + 1.42;
+          const oz = bot.z + Math.cos(targetYaw) * -0.45;
+
+          const hitProb = clamp(0.42 - (len / 90) * 0.24, 0.12, 0.44);
+          const didHit = Math.random() < hitProb;
+          const scatter = didHit ? 0.022 : 0.085;
+          const aimX = nearestTarget.x - ox + (Math.random() - 0.5) * len * scatter;
+          const aimY = (nearestTarget.y + (didHit ? 1.28 : 1.55)) - oy + (Math.random() - 0.5) * len * scatter * 0.6;
+          const aimZ = nearestTarget.z - oz + (Math.random() - 0.5) * len * scatter;
+          const aimLen = Math.hypot(aimX, aimY, aimZ) || 1;
+
+          this.broadcastToRoom(room, {
+            type: 'player_fired',
+            playerId: bot.id,
+            ox,
+            oy,
+            oz,
+            dx: aimX / aimLen,
+            dy: aimY / aimLen,
+            dz: aimZ / aimLen,
+            weaponId: bot.loadout.primary,
+          });
+
+          if (didHit) {
+            const isHs = Math.random() < 0.14;
+            const rawDamage = spec.damage * 0.52 * (isHs ? 1.45 : 1.0);
+            this.applyDamageToCombatant(
+              room,
+              bot,
+              nearestTarget,
+              rawDamage,
+              isHs,
+              bot.loadout.primary,
+              isCoop
+            );
+          }
+        }
+      } else {
+        // Patrol or play objective
+        if (room.mode === 'domination' && room.capturePoints.length > 0) {
+          let bestCp = room.capturePoints[0];
+          let bestScore = Infinity;
+          for (const cp of room.capturePoints) {
+            if (cp.owner === bot.team) continue;
+            const d = Math.hypot(cp.x - bot.x, cp.z - bot.z);
+            if (d < bestScore) {
+              bestScore = d;
+              bestCp = cp;
+            }
+          }
+          bot.goalX = bestCp.x + Math.sin(i * 1.7) * 5;
+          bot.goalZ = bestCp.z + Math.cos(i * 1.7) * 5;
+        } else if (room.mode === 'coop_defense' && bot.team === 'bravo') {
+          // Advance toward center / nearest alpha player
+          const alphaHuman = combatants.find((c) => c.team === 'alpha');
+          bot.goalX = alphaHuman ? alphaHuman.x : 0;
+          bot.goalZ = alphaHuman ? alphaHuman.z : -45;
+        } else if (Math.hypot(bot.goalX - bot.x, bot.goalZ - bot.z) < 4) {
+          bot.goalX = bot.patrolAnchorX + (Math.random() - 0.5) * 28;
+          bot.goalZ = bot.patrolAnchorZ + (Math.random() - 0.5) * 28;
+        }
+
+        const gx = bot.goalX - bot.x;
+        const gz = bot.goalZ - bot.z;
+        const gLen = Math.hypot(gx, gz);
+        if (gLen > 1.8) {
+          desiredMoveX = gx / gLen;
+          desiredMoveZ = gz / gLen;
+          targetYaw = Math.atan2(-desiredMoveX, -desiredMoveZ);
+          moveSpeed = room.mode === 'coop_defense' ? 4.3 : 3.4;
+        }
+      }
+
+      const moveMag = Math.hypot(desiredMoveX, desiredMoveZ);
+      if (moveMag > 0.05) {
+        const nx = bot.x + (desiredMoveX / moveMag) * moveSpeed * dt;
+        const nz = bot.z + (desiredMoveZ / moveMag) * moveSpeed * dt;
+        const resolved = pushOutFromFootprints(nx, nz, 0.55, footprints);
+        const movedStep = Math.hypot(resolved.x - bot.x, resolved.z - bot.z);
+        if (movedStep < moveSpeed * dt * 0.25) {
+          bot.stuckTimer = (bot.stuckTimer ?? 0) + dt;
+          if (bot.stuckTimer > 0.75) {
+            bot.strafeSign *= -1;
+            const perpX = -(desiredMoveZ / moveMag) * bot.strafeSign;
+            const perpZ = (desiredMoveX / moveMag) * bot.strafeSign;
+            const sidestep = pushOutFromFootprints(
+              bot.x + perpX * moveSpeed * dt * 1.4,
+              bot.z + perpZ * moveSpeed * dt * 1.4,
+              0.55,
+              footprints
+            );
+            bot.x = sidestep.x;
+            bot.z = sidestep.z;
+            bot.goalX = bot.x + perpX * 14;
+            bot.goalZ = bot.z + perpZ * 14;
+            bot.stuckTimer = 0;
+          }
+        } else {
+          bot.stuckTimer = 0;
+          bot.x = resolved.x;
+          bot.z = resolved.z;
+        }
+        bot.y = groundHeightAt(bot.x, bot.z, room.mapId);
+        bot.animMode = moveSpeed >= 4.2 ? 'run' : 'walk';
+      } else {
+        bot.stuckTimer = 0;
+        bot.animMode = 'idle';
+      }
+
+      let diffYaw = targetYaw - bot.yaw;
+      while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
+      while (diffYaw < -Math.PI) diffYaw += Math.PI * 2;
+      bot.yaw += diffYaw * Math.min(1, dt * 8.5);
+      bot.pitch = bot.pitch + (targetPitch - bot.pitch) * Math.min(1, dt * 8);
+    }
+  }
+
   private checkWinConditions(room: ServerRoom): void {
     if (room.status !== 'in_game') return;
     const modeMeta = MULTIPLAYER_MODES.find((m) => m.id === room.mode);
@@ -1797,6 +2602,10 @@ export class RoomManager {
       } else if (room.teamScores.bravo >= modeMeta.scoreLimit) {
         this.finishMatch(room, 'bravo', 'Отряд «Браво» достиг лимита очков!');
       }
+    } else if (room.mode === 'coop_defense' || room.mode === 'coop_patrol') {
+      if (room.teamScores.alpha >= modeMeta.scoreLimit) {
+        this.finishMatch(room, 'alpha', `Совместная задача выполнена (${Math.round(room.teamScores.alpha)} очков)!`);
+      }
     } else if (room.mode === 'ffa') {
       for (const pid of room.playerIds) {
         const p = this.players.get(pid);
@@ -1805,13 +2614,21 @@ export class RoomManager {
           return;
         }
       }
+      for (const b of room.bots) {
+        if (b.kills >= modeMeta.scoreLimit) {
+          this.finishMatch(room, b.callsign, `${b.callsign} первым набрал ${b.kills} фрагов!`);
+          return;
+        }
+      }
     }
   }
 
   private finishMatch(room: ServerRoom, winnerTeam: TeamId | 'draw' | string, reason: string): void {
     if (room.status !== 'in_game') return;
+    const finalSnapshot = this.serializeRoom(room);
     room.status = 'lobby';
     room.matchStartedAt = null;
+    room.bots = [];
     for (const pid of room.playerIds) {
       const p = this.players.get(pid);
       if (p && p.id !== room.hostId) {
@@ -1822,7 +2639,7 @@ export class RoomManager {
       type: 'match_ended',
       winnerTeam,
       reason,
-      room: this.serializeRoom(room),
+      room: finalSnapshot,
     });
   }
 
@@ -1848,6 +2665,9 @@ export class RoomManager {
       if (room.status !== 'in_game') continue;
 
       room.matchTimeRemaining = Math.max(0, room.matchTimeRemaining - dt);
+
+      // Step server-authoritative bots
+      this.stepRoomBots(room, dt, now);
 
       // Respawn players whose timer expired
       room.playerIds.forEach((pid, idx) => {
@@ -1881,7 +2701,7 @@ export class RoomManager {
         }
       }
 
-      // Authoritative capture points in Domination mode
+      // Authoritative capture points in Domination mode (humans + bots)
       if (room.mode === 'domination') {
         for (const cp of room.capturePoints) {
           let alphaIn = 0;
@@ -1891,6 +2711,13 @@ export class RoomManager {
             if (!p || !p.alive) continue;
             if (Math.hypot(p.x - cp.x, p.z - cp.z) <= cp.radius) {
               if (p.team === 'alpha') alphaIn++;
+              else bravoIn++;
+            }
+          }
+          for (const b of room.bots) {
+            if (!b.alive) continue;
+            if (Math.hypot(b.x - cp.x, b.z - cp.z) <= cp.radius) {
+              if (b.team === 'alpha') alphaIn++;
               else bravoIn++;
             }
           }
@@ -1922,24 +2749,64 @@ export class RoomManager {
               : `Время вышло! Победа ${winner === 'alpha' ? '«Альфа»' : '«Браво»'} (${a}:${b}).`
           );
         } else {
-          this.finishMatch(room, 'draw', 'Время операции истекло.');
+          this.finishMatch(
+            room,
+            room.teamScores.alpha >= 100 ? 'alpha' : 'draw',
+            room.mode.startsWith('coop')
+              ? `Операция завершена · Счёт отряда: ${Math.round(room.teamScores.alpha)}`
+              : 'Время операции истекло.'
+          );
         }
         continue;
       }
 
-      // Broadcast world snapshot
-      const transforms = room.playerIds
+      // Advance dynamic world time-of-day, weather, and ground wetness on server
+      room.worldTimeOfDay = (room.worldTimeOfDay + dt * 0.025) % 24;
+      const isRaining = room.worldWeather === 'rain' || room.worldWeather === 'storm';
+      room.worldWetness = clamp(
+        room.worldWetness + (isRaining ? dt * 0.025 : -dt * 0.008),
+        0,
+        1
+      );
+      let weatherChanged = false;
+      let thunderPulse = false;
+      if (now >= room.nextWeatherSwitchAt) {
+        const seq: ServerWeatherKind[] = ['clear', 'mist', 'overcast', 'rain', 'storm', 'overcast', 'clear'];
+        const curIdx = seq.indexOf(room.worldWeather);
+        const step = Math.random() < 0.72 ? 1 : 2;
+        room.worldWeather = seq[(Math.max(0, curIdx) + step) % seq.length];
+        room.nextWeatherSwitchAt = now + 50_000 + Math.random() * 45_000;
+        weatherChanged = true;
+      }
+      if (room.worldWeather === 'storm' && Math.random() < dt * 0.06) {
+        thunderPulse = true;
+      }
+      if (weatherChanged || thunderPulse || now >= room.nextEnvSyncAt) {
+        room.nextEnvSyncAt = now + 2_500;
+        this.broadcastToRoom(room, {
+          type: 'world_env_state',
+          timeOfDay: Number(room.worldTimeOfDay.toFixed(2)),
+          weather: room.worldWeather,
+          wetness: Number(room.worldWetness.toFixed(2)),
+          thunderPulse: thunderPulse || undefined,
+        });
+      }
+
+      // Broadcast world snapshot (human players + server bots) with quantized coordinates
+      const q2 = (n: number): number => Math.round(n * 100) / 100;
+      const humanTransforms: RemotePlayerTransform[] = room.playerIds
         .map((pid) => this.players.get(pid))
         .filter((p): p is ServerPlayer => Boolean(p))
         .map((p) => ({
           id: p.id,
           callsign: p.callsign,
           team: p.team,
-          x: p.x,
-          y: p.y,
-          z: p.z,
-          yaw: p.yaw,
-          pitch: p.pitch,
+          isBot: false,
+          x: q2(p.x),
+          y: q2(p.y),
+          z: q2(p.z),
+          yaw: q2(p.yaw),
+          pitch: q2(p.pitch),
           stance: p.stance,
           animMode: p.animMode,
           weaponSlot: p.weaponSlot,
@@ -1950,10 +2817,31 @@ export class RoomManager {
           loadout: p.loadout,
         }));
 
+      const botTransforms: RemotePlayerTransform[] = room.bots.map((b) => ({
+        id: b.id,
+        callsign: b.callsign,
+        team: b.team,
+        isBot: true,
+        variantSeed: b.variantSeed,
+        x: q2(b.x),
+        y: q2(b.y),
+        z: q2(b.z),
+        yaw: q2(b.yaw),
+        pitch: q2(b.pitch),
+        stance: b.stance,
+        animMode: b.animMode,
+        weaponSlot: b.weaponSlot,
+        flashlightOn: b.flashlightOn,
+        hp: b.hp,
+        maxHp: b.maxHp,
+        alive: b.alive,
+        loadout: b.loadout,
+      }));
+
       this.broadcastToRoom(room, {
         type: 'world_snapshot',
         t: now,
-        players: transforms,
+        players: [...humanTransforms, ...botTransforms],
         teamScores: {
           alpha: Math.round(room.teamScores.alpha),
           bravo: Math.round(room.teamScores.bravo),
@@ -1966,7 +2854,7 @@ export class RoomManager {
 
   private serializeRoom(room: ServerRoom): RoomSnapshot {
     const host = this.players.get(room.hostId);
-    const players: LobbyPlayerState[] = room.playerIds
+    const humanPlayers: LobbyPlayerState[] = room.playerIds
       .map((pid) => this.players.get(pid))
       .filter((p): p is ServerPlayer => Boolean(p))
       .map((p) => ({
@@ -1975,6 +2863,7 @@ export class RoomManager {
         team: p.team,
         ready: p.ready,
         isHost: p.id === room.hostId,
+        isBot: false,
         connected: p.connected,
         ping: p.ping,
         loadout: p.loadout,
@@ -1988,6 +2877,32 @@ export class RoomManager {
         voiceMuted: p.voiceMuted,
         voiceSpeaking: p.voiceSpeaking,
       }));
+
+    const botPlayers: LobbyPlayerState[] =
+      room.status === 'in_game'
+        ? room.bots.map((b) => ({
+            id: b.id,
+            callsign: b.callsign,
+            team: b.team,
+            ready: true,
+            isHost: false,
+            isBot: true,
+            connected: true,
+            ping: 0,
+            loadout: b.loadout,
+            kills: b.kills,
+            deaths: b.deaths,
+            score: b.score,
+            hp: b.hp,
+            maxHp: b.maxHp,
+            armor: Math.round(b.armor),
+            alive: b.alive,
+            voiceMuted: true,
+            voiceSpeaking: false,
+          }))
+        : [];
+
+    const players = [...humanPlayers, ...botPlayers];
 
     return {
       id: room.id,
@@ -2019,6 +2934,13 @@ export class RoomManager {
       collectedWrecks: Array.from(room.collectedWrecks).slice(-40),
       physicsProps: Array.from(room.physicsProps.values()).slice(-25),
       flyingStates: Array.from(room.flyingStates.values()),
+      worldEnv: {
+        timeOfDay: Number(room.worldTimeOfDay.toFixed(2)),
+        weather: room.worldWeather,
+        wetness: Number(room.worldWetness.toFixed(2)),
+      },
+      worldToggles: { ...room.worldToggles },
+      damagedProps: Object.fromEntries(room.damagedProps.entries()),
     };
   }
 

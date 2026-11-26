@@ -607,6 +607,17 @@ export default function App() {
           }
           onSelectBuildItem={(type) => engineRef.current?.selectBuildItem(type)}
           onSelectShovelSoil={(soil) => engineRef.current?.selectShovelSoil(soil)}
+          onSwitchWeaponSlot={(slot) => engineRef.current?.switchWeaponSlot(slot)}
+          onOpenPause={() => updateOverlay('pause')}
+          onOpenMap={() => updateOverlay('map')}
+          onOpenSquad={() => updateOverlay('command')}
+          onTouchMove={(x, y, sprint) => engineRef.current?.setTouchMoveInput(x, y, sprint)}
+          onTouchLook={(dx, dy) => engineRef.current?.applyTouchLook(dx, dy)}
+          onTouchFire={(pressed) => engineRef.current?.triggerTouchFire(pressed)}
+          onTouchAim={(aiming) => engineRef.current?.setTouchAim(aiming)}
+          onTouchReload={() => engineRef.current?.triggerTouchReload()}
+          onTouchJump={() => engineRef.current?.triggerTouchJump()}
+          onTouchAction={(action) => engineRef.current?.triggerTouchAction(action)}
           chatOpen={mpChatOpen}
           chatMessages={mpLobbyChat}
           voiceEnabled={mpVoiceEnabled}

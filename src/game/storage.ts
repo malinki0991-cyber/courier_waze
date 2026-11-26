@@ -15,6 +15,7 @@ import {
   GameSettings,
   JournalEntry,
   MapBiomeId,
+  MatchHistoryEntry,
   PlayerCareerStats,
   PlayerLoadout,
   SaveProgress,
@@ -35,6 +36,10 @@ export function createDefaultStats(): PlayerCareerStats {
     vehiclesDrivenMeters: 0,
     survivorsRescued: 0,
     playTimeSeconds: 0,
+    matchesPlayed: 0,
+    matchesWon: 0,
+    shotsFired: 0,
+    shotsHit: 0,
   };
 }
 
@@ -45,6 +50,7 @@ export function createDefaultSaveProgress(): SaveProgress {
     highestUnlockedMission: 0,
     completedMissions: [],
     lastMissionIndex: 0,
+    selectedClassId: DEFAULT_LOADOUT.character?.classId ?? 'assault',
     unlockedItems: getUnlockedIdsForLevel(1),
     activeLoadout: { ...DEFAULT_LOADOUT },
     savedPresets: DEFAULT_PRESETS.map((p) => ({ ...p })),
@@ -53,6 +59,7 @@ export function createDefaultSaveProgress(): SaveProgress {
     achievements: [],
     stats: createDefaultStats(),
     journal: [],
+    matchHistory: [],
     campaignChoices: {},
     settings: { ...DEFAULT_SETTINGS },
   };
@@ -109,6 +116,11 @@ export function loadSaveProgress(): SaveProgress {
           })
         : defaults.savedPresets;
 
+    const syncedActive = syncLoadoutWithCharacter({
+      ...DEFAULT_LOADOUT,
+      ...(parsed.activeLoadout ?? {}),
+    });
+
     return {
       xp,
       level,
@@ -123,11 +135,12 @@ export function loadSaveProgress(): SaveProgress {
         typeof parsed.lastMissionIndex === 'number'
           ? Math.max(0, Math.min(MAX_MISSION_INDEX, parsed.lastMissionIndex))
           : 0,
+      selectedClassId:
+        typeof parsed.selectedClassId === 'string' && parsed.selectedClassId
+          ? parsed.selectedClassId
+          : syncedActive.character?.classId ?? 'assault',
       unlockedItems: Array.from(unlockedSet),
-      activeLoadout: syncLoadoutWithCharacter({
-        ...DEFAULT_LOADOUT,
-        ...(parsed.activeLoadout ?? {}),
-      }),
+      activeLoadout: syncedActive,
       savedPresets,
       activeSquadIds,
       squadRoster: mergeSquadRoster(parsed.squadRoster),
@@ -137,6 +150,7 @@ export function loadSaveProgress(): SaveProgress {
         ...(parsed.stats ?? {}),
       },
       journal: Array.isArray(parsed.journal) ? parsed.journal.slice(0, 30) : [],
+      matchHistory: Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 30) : [],
       campaignChoices:
         parsed.campaignChoices && typeof parsed.campaignChoices === 'object'
           ? parsed.campaignChoices
@@ -144,6 +158,13 @@ export function loadSaveProgress(): SaveProgress {
       settings: {
         ...DEFAULT_SETTINGS,
         ...(parsed.settings ?? {}),
+        graphicsQuality:
+          parsed.settings?.graphicsQuality === 'low' ||
+          parsed.settings?.graphicsQuality === 'medium' ||
+          parsed.settings?.graphicsQuality === 'high' ||
+          parsed.settings?.graphicsQuality === 'ultra'
+            ? parsed.settings.graphicsQuality
+            : DEFAULT_SETTINGS.graphicsQuality,
       },
     };
   } catch {
@@ -174,6 +195,7 @@ export function saveLoadoutOnly(loadout: PlayerLoadout): SaveProgress {
   const synced = syncLoadoutWithCharacter(loadout);
   const next: SaveProgress = {
     ...current,
+    selectedClassId: synced.character?.classId ?? current.selectedClassId,
     activeLoadout: synced,
   };
   writeSaveProgress(next);
@@ -224,6 +246,9 @@ export interface OperationOutcomeInput {
   survivorsRescued: number;
   elapsedSeconds: number;
   xpBonus: number;
+  shotsFired?: number;
+  shotsHit?: number;
+  classId?: string;
   sideObjectiveDone?: boolean;
   choiceMade?: { choiceId: string; optionId: string; label: string } | null;
 }
@@ -253,6 +278,8 @@ export function applyOperationOutcome(input: OperationOutcomeInput): OperationOu
     input.xpBonus;
 
   let xpEarned = Math.max(25, Math.round(baseXp + combatXp));
+  const fired = Math.max(0, Math.round(input.shotsFired ?? 0));
+  const hit = Math.max(0, Math.min(fired || 999999, Math.round(input.shotsHit ?? 0)));
 
   const nextStats: PlayerCareerStats = {
     totalKills: current.stats.totalKills + input.kills,
@@ -264,6 +291,10 @@ export function applyOperationOutcome(input: OperationOutcomeInput): OperationOu
     vehiclesDrivenMeters: current.stats.vehiclesDrivenMeters + Math.round(input.vehiclesDrivenMeters),
     survivorsRescued: current.stats.survivorsRescued + input.survivorsRescued,
     playTimeSeconds: current.stats.playTimeSeconds + Math.round(input.elapsedSeconds),
+    matchesPlayed: (current.stats.matchesPlayed ?? 0) + 1,
+    matchesWon: (current.stats.matchesWon ?? 0) + (input.won ? 1 : 0),
+    shotsFired: (current.stats.shotsFired ?? 0) + fired,
+    shotsHit: (current.stats.shotsHit ?? 0) + hit,
   };
 
   let completedMissions = [...current.completedMissions];
@@ -318,6 +349,22 @@ export function applyOperationOutcome(input: OperationOutcomeInput): OperationOu
     choiceMade: input.choiceMade?.label,
   };
 
+  const accuracyPct = fired > 0 ? Math.min(100, Math.round((hit / fired) * 100)) : 0;
+  const historyEntry: MatchHistoryEntry = {
+    id: `mh-${Date.now()}`,
+    date: new Date().toLocaleDateString('ru-RU'),
+    title: input.title,
+    mode: input.mode,
+    mapId: input.mapId,
+    classId: input.classId ?? current.selectedClassId ?? 'assault',
+    outcome: input.won ? 'win' : 'loss',
+    kills: input.kills,
+    headshots: input.headshots,
+    accuracyPct,
+    durationSec: Math.round(input.elapsedSeconds),
+    xpEarned,
+  };
+
   // Provisional save to evaluate achievements
   const provisionalXp = current.xp + xpEarned;
   const provisionalLevel = computeLevelFromXp(provisionalXp);
@@ -331,6 +378,7 @@ export function applyOperationOutcome(input: OperationOutcomeInput): OperationOu
     squadRoster: nextSquadRoster,
     stats: nextStats,
     journal: [journalEntry, ...current.journal].slice(0, 25),
+    matchHistory: [historyEntry, ...(current.matchHistory ?? [])].slice(0, 30),
     campaignChoices: nextChoices,
   };
 

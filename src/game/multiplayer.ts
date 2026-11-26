@@ -54,7 +54,11 @@ export interface MultiplayerEvents {
   onEnvPowerToggled: (msg: Extract<ServerWsMessage, { type: 'env_power_toggled' }>) => void;
   onEnvTerrainModded: (msg: Extract<ServerWsMessage, { type: 'env_terrain_modded' }>) => void;
   onEnvBuildingDamaged: (msg: Extract<ServerWsMessage, { type: 'env_building_damaged' }>) => void;
+  onEnvPropDamagedSync: (msg: Extract<ServerWsMessage, { type: 'env_prop_damaged_sync' }>) => void;
   onEnvPropDestroyedSync: (msg: Extract<ServerWsMessage, { type: 'env_prop_destroyed_sync' }>) => void;
+  onWorldInteractUpdated: (msg: Extract<ServerWsMessage, { type: 'world_interact_updated' }>) => void;
+  onClassAbilitySynced: (msg: Extract<ServerWsMessage, { type: 'class_ability_synced' }>) => void;
+  onWorldEnvState: (msg: Extract<ServerWsMessage, { type: 'world_env_state' }>) => void;
   onEnvPhysicsPropSynced: (msg: Extract<ServerWsMessage, { type: 'env_physics_prop_synced' }>) => void;
   onEnvFlyingSynced: (msg: Extract<ServerWsMessage, { type: 'env_flying_synced' }>) => void;
   onEnvFlyingCollected: (msg: Extract<ServerWsMessage, { type: 'env_flying_collected' }>) => void;
@@ -379,8 +383,20 @@ export class MultiplayerClient {
       case 'env_building_damaged':
         this.listeners.forEach((l) => l.onEnvBuildingDamaged?.(msg));
         break;
+      case 'env_prop_damaged_sync':
+        this.listeners.forEach((l) => l.onEnvPropDamagedSync?.(msg));
+        break;
       case 'env_prop_destroyed_sync':
         this.listeners.forEach((l) => l.onEnvPropDestroyedSync?.(msg));
+        break;
+      case 'world_interact_updated':
+        this.listeners.forEach((l) => l.onWorldInteractUpdated?.(msg));
+        break;
+      case 'class_ability_synced':
+        this.listeners.forEach((l) => l.onClassAbilitySynced?.(msg));
+        break;
+      case 'world_env_state':
+        this.listeners.forEach((l) => l.onWorldEnvState?.(msg));
         break;
       case 'env_physics_prop_synced':
         this.listeners.forEach((l) => l.onEnvPhysicsPropSynced?.(msg));
@@ -526,8 +542,26 @@ export class MultiplayerClient {
     this.send({ type: 'env_building_damage', mark });
   }
 
+  public sendEnvPropDamaged(propId: string, hpRatio: number): void {
+    this.send({ type: 'env_prop_damaged', propId, hpRatio: Number(hpRatio.toFixed(2)) });
+  }
+
   public sendEnvPropDestroyed(propId: string): void {
     this.send({ type: 'env_prop_destroyed', propId });
+  }
+
+  public sendWorldInteractToggle(interactId: string, state: boolean): void {
+    this.send({ type: 'world_interact_toggle', interactId, state });
+  }
+
+  public sendClassAbilityUsed(classId: string, x: number, y: number, z: number): void {
+    this.send({
+      type: 'class_ability_used',
+      classId,
+      x: Number(x.toFixed(2)),
+      y: Number(y.toFixed(2)),
+      z: Number(z.toFixed(2)),
+    });
   }
 
   public sendEnvPhysicsPropUpdate(prop: PhysicsPropState): void {

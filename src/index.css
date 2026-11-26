@@ -6,6 +6,16 @@
     --font-display: 'Barlow Condensed', sans-serif;
     --font-sans: 'Public Sans', sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
+    --bg-obsidian: #080c0a;
+    --surface-panel: #0d130f;
+    --surface-card: #121914;
+    --surface-hover: #18221b;
+    --border-hairline: rgba(255, 255, 255, 0.12);
+    --accent-emerald: #7be495;
+    --accent-olive: #436541;
+    --accent-amber: #d9a441;
+    --accent-cyan: #56ccf2;
+    --danger: #eb5757;
   }
 
   html,
@@ -16,8 +26,33 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #0b0e0c;
+    background-color: var(--bg-obsidian);
+    color: #e6ebe4;
     font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #26342a #0b100d;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: #0b100d;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: #26342a;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: #35493b;
   }
 }
 
@@ -28,6 +63,12 @@
 .font-mono-tabular {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.touch-pad {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 @keyframes ewScanline {
@@ -71,4 +112,12 @@
 
 .hitmarker-pop {
   animation: hitMarkerPop 0.14s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ew-scanline,
+  .radio-slide-in,
+  .hitmarker-pop {
+    animation: none !important;
+  }
 }

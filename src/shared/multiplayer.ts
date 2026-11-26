@@ -124,6 +124,7 @@ export interface LobbyPlayerState {
   team: TeamId;
   ready: boolean;
   isHost: boolean;
+  isBot?: boolean;
   connected: boolean;
   ping: number;
   loadout: PlayerLoadout;
@@ -184,12 +185,21 @@ export interface RoomSnapshot {
   collectedWrecks?: string[];
   physicsProps?: PhysicsPropState[];
   flyingStates?: RoomFlyingObjectState[];
+  worldEnv?: {
+    timeOfDay: number;
+    weather: 'clear' | 'mist' | 'overcast' | 'rain' | 'storm';
+    wetness: number;
+  };
+  worldToggles?: Record<string, boolean>;
+  damagedProps?: Record<string, number>;
 }
 
 export interface RemotePlayerTransform {
   id: string;
   callsign: string;
   team: TeamId;
+  isBot?: boolean;
+  variantSeed?: number;
   x: number;
   y: number;
   z: number;
@@ -332,7 +342,10 @@ export type ClientWsMessage =
   | { type: 'env_toggle_power'; id: string; poweredOn: boolean }
   | { type: 'env_terrain_mod'; mod: TerrainModification }
   | { type: 'env_building_damage'; mark: BuildingDamageMark }
+  | { type: 'env_prop_damaged'; propId: string; hpRatio: number }
   | { type: 'env_prop_destroyed'; propId: string }
+  | { type: 'world_interact_toggle'; interactId: string; state: boolean }
+  | { type: 'class_ability_used'; classId: string; x: number; y: number; z: number }
   | { type: 'env_physics_prop_update'; prop: PhysicsPropState }
   | {
       type: 'env_flying_hit';
@@ -447,7 +460,26 @@ export type ServerWsMessage =
   | { type: 'env_power_toggled'; id: string; poweredOn: boolean; byCallsign: string }
   | { type: 'env_terrain_modded'; mod: TerrainModification; byCallsign: string }
   | { type: 'env_building_damaged'; mark: BuildingDamageMark }
+  | { type: 'env_prop_damaged_sync'; propId: string; hpRatio: number }
   | { type: 'env_prop_destroyed_sync'; propId: string }
+  | { type: 'world_interact_updated'; interactId: string; state: boolean; byCallsign: string }
+  | {
+      type: 'class_ability_synced';
+      playerId: string;
+      callsign: string;
+      team: TeamId;
+      classId: string;
+      x: number;
+      y: number;
+      z: number;
+    }
+  | {
+      type: 'world_env_state';
+      timeOfDay: number;
+      weather: 'clear' | 'mist' | 'overcast' | 'rain' | 'storm';
+      wetness: number;
+      thunderPulse?: boolean;
+    }
   | { type: 'env_physics_prop_synced'; prop: PhysicsPropState }
   | {
       type: 'env_flying_synced';

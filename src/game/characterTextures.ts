@@ -169,9 +169,14 @@ let cachedSharedNormals: { ripstop: THREE.CanvasTexture; cordura: THREE.CanvasTe
 function getSharedNormals() {
   if (!cachedSharedNormals) {
     cachedSharedNormals = buildSharedFabricNormals();
+    cachedSharedNormals.ripstop.userData.sharedResource = true;
+    cachedSharedNormals.cordura.userData.sharedResource = true;
   }
   return cachedSharedNormals;
 }
+
+const camoTexCache = new Map<string, THREE.CanvasTexture>();
+const faceTexCache = new Map<string, THREE.CanvasTexture>();
 
 function createCamoTexture(camo: CamoPatternId): THREE.CanvasTexture {
   const palette = CAMO_PALETTES[camo] ?? CAMO_PALETTES.emr_flora;
@@ -216,7 +221,7 @@ function createCamoTexture(camo: CamoPatternId): THREE.CanvasTexture {
     ctx.globalAlpha = 1;
   }
 
-  // Fine ripstop weave thread grid
+  // Fine ripstop weave thread grid + subtle cloth fold micro-shading
   ctx.strokeStyle = 'rgba(0,0,0,0.09)';
   ctx.lineWidth = 1;
   for (let g = 0; g < 256; g += 16) {
@@ -227,6 +232,14 @@ function createCamoTexture(camo: CamoPatternId): THREE.CanvasTexture {
     ctx.lineTo(256, g);
     ctx.stroke();
   }
+  ctx.globalAlpha = 0.08;
+  for (let i = 0; i < 36; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#000000' : '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(rand() * 256, rand() * 256, 14 + rand() * 26, 2 + rand() * 4, rand() * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -251,33 +264,46 @@ function createFaceTexture(
   const skin = SKIN_PALETTES[skinTone] ?? SKIN_PALETTES.olive;
   const hair = HAIR_HEX[hairColor] ?? HAIR_HEX.dark_brown;
   const [c, ctx] = makeCanvas(512, 512);
+  const microRand = mulberry32(
+    faceType.length * 131 + skinTone.length * 97 + facialDetail.length * 53 + hairColor.length * 19
+  );
 
   // Base skin fill
   ctx.fillStyle = skin.base;
   ctx.fillRect(0, 0, 512, 512);
 
+  // Subtle skin pore / tonal warmth mottling so faces don't look plastic
+  for (let i = 0; i < 420; i++) {
+    ctx.fillStyle = i % 2 === 0 ? skin.shade : skin.blush;
+    ctx.globalAlpha = 0.045;
+    ctx.beginPath();
+    ctx.arc(80 + microRand() * 352, 95 + microRand() * 330, 1.5 + microRand() * 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
   const cx = 256; // front center (+Z after -PI/2 Y rotation)
   // Soft neck / jaw ambient occlusion
   const jawShade = ctx.createLinearGradient(0, 310, 0, 512);
   jawShade.addColorStop(0, 'rgba(0,0,0,0)');
-  jawShade.addColorStop(0.5, 'rgba(55,30,18,0.18)');
-  jawShade.addColorStop(1, 'rgba(25,14,10,0.42)');
+  jawShade.addColorStop(0.5, 'rgba(55,30,18,0.2)');
+  jawShade.addColorStop(1, 'rgba(25,14,10,0.46)');
   ctx.fillStyle = jawShade;
   ctx.fillRect(0, 310, 512, 202);
 
-  // Forehead / temple soft depth
-  const browGrad = ctx.createRadialGradient(cx, 195, 25, cx, 205, 130);
-  browGrad.addColorStop(0, 'rgba(255,235,215,0.12)');
-  browGrad.addColorStop(1, 'rgba(40,20,10,0.14)');
+  // Forehead / temple soft depth & brow ridge highlight
+  const browGrad = ctx.createRadialGradient(cx, 198, 22, cx, 206, 138);
+  browGrad.addColorStop(0, 'rgba(255,235,215,0.16)');
+  browGrad.addColorStop(1, 'rgba(40,20,10,0.16)');
   ctx.fillStyle = browGrad;
   ctx.fillRect(90, 90, 332, 260);
 
-  // Cheekbone warm subsurface blush & hollow contour
+  // Cheekbone warm subsurface blush, hollow contour & side jaw contour
   for (const dir of [-1, 1]) {
     const ch = ctx.createRadialGradient(cx + dir * 44, 286, 4, cx + dir * 44, 286, 36);
     ch.addColorStop(0, skin.blush);
     ch.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.globalAlpha = 0.35;
+    ctx.globalAlpha = 0.36;
     ctx.fillStyle = ch;
     ctx.beginPath();
     ctx.arc(cx + dir * 44, 286, 36, 0, Math.PI * 2);
@@ -285,64 +311,93 @@ function createFaceTexture(
     ctx.globalAlpha = 1;
 
     // Under-eye & socket shadow
-    const sock = ctx.createRadialGradient(cx + dir * 31, 240, 5, cx + dir * 31, 242, 28);
-    sock.addColorStop(0, 'rgba(45,24,14,0.28)');
+    const sock = ctx.createRadialGradient(cx + dir * 31, 240, 5, cx + dir * 31, 242, 29);
+    sock.addColorStop(0, 'rgba(42,22,12,0.34)');
     sock.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = sock;
     ctx.beginPath();
-    ctx.ellipse(cx + dir * 31, 242, 26, 17, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx + dir * 31, 242, 26, 18, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Nose bridge highlight & nostrils shadow
-  const noseGrad = ctx.createLinearGradient(cx - 10, 232, cx + 10, 232);
-  noseGrad.addColorStop(0, 'rgba(60,32,18,0.12)');
-  noseGrad.addColorStop(0.5, 'rgba(255,235,220,0.18)');
-  noseGrad.addColorStop(1, 'rgba(60,32,18,0.12)');
+  // Nose bridge highlight, philtrum & nostrils shadow
+  const noseGrad = ctx.createLinearGradient(cx - 12, 230, cx + 12, 230);
+  noseGrad.addColorStop(0, 'rgba(60,32,18,0.16)');
+  noseGrad.addColorStop(0.5, 'rgba(255,235,220,0.22)');
+  noseGrad.addColorStop(1, 'rgba(60,32,18,0.16)');
   ctx.fillStyle = noseGrad;
-  ctx.fillRect(cx - 10, 232, 20, 62);
+  ctx.fillRect(cx - 12, 230, 24, 66);
 
-  ctx.fillStyle = 'rgba(42,20,12,0.55)';
+  ctx.fillStyle = 'rgba(42,20,12,0.58)';
   ctx.beginPath();
-  ctx.ellipse(cx - 7, 297, 4.5, 3, 0.25, 0, Math.PI * 2);
-  ctx.ellipse(cx + 7, 297, 4.5, 3, -0.25, 0, Math.PI * 2);
+  ctx.ellipse(cx - 7.5, 298, 4.6, 3.1, 0.25, 0, Math.PI * 2);
+  ctx.ellipse(cx + 7.5, 298, 4.6, 3.1, -0.25, 0, Math.PI * 2);
   ctx.fill();
 
-  // Eyes (sclera + iris + pupil + upper lash line)
+  // Philtrum dimple above upper lip
+  ctx.fillStyle = 'rgba(55,26,16,0.22)';
+  ctx.beginPath();
+  ctx.ellipse(cx, 314, 5, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Eyes (sclera + limbal ring + iris + pupil + upper/lower lid crease)
   const eyeY = 238;
   const eyeSpread = faceType === 'sharp_recon' ? 32 : 30;
   const irisCol =
-    faceType === 'sharp_recon' ? '#3d6370' : faceType === 'veteran_jaw' ? '#4a5d3b' : '#4a3525';
+    faceType === 'sharp_recon'
+      ? '#487482'
+      : faceType === 'veteran_jaw'
+      ? '#526843'
+      : faceType === 'tactical_scar'
+      ? '#645c44'
+      : '#533b28';
 
   for (const dir of [-1, 1]) {
     const ex = cx + dir * eyeSpread;
     // Sclera
-    ctx.fillStyle = '#ebe8e1';
+    ctx.fillStyle = '#e8e4dc';
     ctx.beginPath();
-    ctx.ellipse(ex, eyeY, 12.5, 6.2, dir * -0.05, 0, Math.PI * 2);
+    ctx.ellipse(ex, eyeY, 12.8, 6.2, dir * -0.05, 0, Math.PI * 2);
     ctx.fill();
 
-    // Iris
+    // Inner corner subtle warm pink caruncle
+    ctx.fillStyle = 'rgba(182,110,104,0.52)';
+    ctx.beginPath();
+    ctx.arc(ex - dir * 10.5, eyeY + 0.8, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer limbal ring + Iris
+    ctx.fillStyle = '#1f2326';
+    ctx.beginPath();
+    ctx.arc(ex, eyeY, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.fillStyle = irisCol;
     ctx.beginPath();
-    ctx.arc(ex, eyeY, 5.2, 0, Math.PI * 2);
+    ctx.arc(ex, eyeY, 4.7, 0, Math.PI * 2);
     ctx.fill();
 
     // Pupil + specular catchlight
-    ctx.fillStyle = '#0f1012';
+    ctx.fillStyle = '#0c0d0f';
     ctx.beginPath();
-    ctx.arc(ex, eyeY, 2.5, 0, Math.PI * 2);
+    ctx.arc(ex, eyeY, 2.4, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(ex - 1.5, eyeY - 1.5, 1.1, 0, Math.PI * 2);
+    ctx.arc(ex - 1.4, eyeY - 1.4, 1.15, 0, Math.PI * 2);
     ctx.fill();
 
-    // Upper eyelid crease
-    ctx.strokeStyle = 'rgba(30,18,12,0.82)';
+    // Upper & subtle lower eyelid crease
+    ctx.strokeStyle = 'rgba(26,15,10,0.85)';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.ellipse(ex, eyeY - 1.2, 13, 6.5, dir * -0.05, Math.PI * 1.08, Math.PI * 1.92);
+    ctx.ellipse(ex, eyeY - 1.2, 13.2, 6.5, dir * -0.05, Math.PI * 1.06, Math.PI * 1.94);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(55,28,16,0.28)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(ex, eyeY + 1.5, 11.5, 5.2, dir * -0.05, Math.PI * 0.14, Math.PI * 0.86);
     ctx.stroke();
 
     // Eyebrow
@@ -355,19 +410,24 @@ function createFaceTexture(
     ctx.stroke();
   }
 
-  // Lips / mouth
-  ctx.fillStyle = 'rgba(130, 74, 62, 0.72)';
+  // Lips / mouth + subtle chin shadow
+  ctx.fillStyle = 'rgba(130, 74, 62, 0.74)';
   ctx.beginPath();
   ctx.moveTo(cx - 19, 330);
-  ctx.quadraticCurveTo(cx, 324, cx + 19, 330);
+  ctx.quadraticCurveTo(cx, 323, cx + 19, 330);
   ctx.quadraticCurveTo(cx, 338, cx - 19, 330);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(55,25,18,0.6)';
+  ctx.strokeStyle = 'rgba(55,25,18,0.62)';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(cx - 18, 330);
   ctx.quadraticCurveTo(cx, 332, cx + 18, 330);
   ctx.stroke();
+
+  ctx.fillStyle = 'rgba(40,20,12,0.2)';
+  ctx.beginPath();
+  ctx.ellipse(cx, 344, 14, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   // Face type accents (scar or deep creases)
   if (faceType === 'tactical_scar') {
@@ -467,13 +527,34 @@ export function createCharacterTextureBundle(params: {
   hairColor: HairColorId;
 }): CharacterTextureBundle {
   const normals = getSharedNormals();
-  const camoMap = createCamoTexture(params.camoPattern);
-  const faceMap = createFaceTexture(
-    params.faceType,
-    params.skinTone,
-    params.facialDetail,
-    params.hairColor
-  );
+
+  let camoMap = camoTexCache.get(params.camoPattern);
+  if (!camoMap) {
+    camoMap = createCamoTexture(params.camoPattern);
+    camoMap.userData.sharedResource = true;
+    camoTexCache.set(params.camoPattern, camoMap);
+  }
+
+  const faceKey = `${params.faceType}:${params.skinTone}:${params.facialDetail}:${params.hairColor}`;
+  let faceMap = faceTexCache.get(faceKey);
+  if (!faceMap) {
+    faceMap = createFaceTexture(
+      params.faceType,
+      params.skinTone,
+      params.facialDetail,
+      params.hairColor
+    );
+    faceMap.userData.sharedResource = true;
+    if (faceTexCache.size > 64) {
+      // Keep cache bounded cleanly
+      const firstKey = faceTexCache.keys().next().value;
+      if (firstKey !== undefined) {
+        faceTexCache.delete(firstKey);
+      }
+    }
+    faceTexCache.set(faceKey, faceMap);
+  }
+
   const gearPalette = GEAR_PALETTES[params.gearScheme] ?? GEAR_PALETTES.ranger;
   const skinPalette = SKIN_PALETTES[params.skinTone] ?? SKIN_PALETTES.olive;
   const hairPalette = HAIR_HEX[params.hairColor] ?? HAIR_HEX.dark_brown;
@@ -488,8 +569,7 @@ export function createCharacterTextureBundle(params: {
     gearAccentHex: gearPalette.accent,
     hairColorHex: hairPalette.hex,
     dispose: () => {
-      camoMap.dispose();
-      faceMap.dispose();
+      // Textures are shared/cached across character rigs; no per-rig disposal needed.
     },
   };
 }

@@ -105,6 +105,7 @@ export interface DestructibleProp {
   radius: number;
   destroyed: boolean;
   colliderIndex?: number;
+  damagedVisualApplied?: boolean;
 }
 
 export interface InteractiveDoor {
@@ -117,6 +118,42 @@ export interface InteractiveDoor {
   currentYaw: number;
   isOpen: boolean;
   colliderIndex: number;
+  label?: string;
+}
+
+export interface InteractiveWindow {
+  id: string;
+  pivot: THREE.Group;
+  glassMesh: THREE.Mesh;
+  hingePos: THREE.Vector3;
+  closedYaw: number;
+  openYaw: number;
+  currentYaw: number;
+  isOpen: boolean;
+  broken: boolean;
+}
+
+export interface SearchableContainer {
+  id: string;
+  kind: 'locker' | 'cabinet' | 'ammo_crate' | 'med_cabinet';
+  mesh: THREE.Group;
+  doorPivot: THREE.Group;
+  pos: THREE.Vector3;
+  searched: boolean;
+  lootType: 'ammo' | 'medkit' | 'armor' | 'grenade';
+  label: string;
+}
+
+export interface InteractiveLightSwitch {
+  id: string;
+  switchMesh: THREE.Mesh;
+  emissiveMats: THREE.MeshStandardMaterial[];
+  pos: THREE.Vector3;
+  lightPos: THREE.Vector3;
+  isOn: boolean;
+  radius: number;
+  color: number;
+  label: string;
 }
 
 export interface BuildingFootprint {
@@ -149,12 +186,16 @@ export interface WorldCollisionData {
   occluders: THREE.Object3D[];
   destructibles: DestructibleProp[];
   doors: InteractiveDoor[];
+  windows: InteractiveWindow[];
+  containers: SearchableContainer[];
+  wallLights: InteractiveLightSwitch[];
 }
 
 export const MAP_BUILDING_FOOTPRINTS: Record<MapBiomeId, BuildingFootprint[]> = {
   forest_frontier: [
     { id: 'f-dugout', x: -6, z: -44, w: 6.4, d: 5.4, floors: 1, kind: 'bunker_log', ruined: false },
     { id: 'f-outpost', x: 12, z: 18, w: 7.4, d: 6.2, floors: 1, kind: 'house', ruined: false },
+    { id: 'f-barn', x: 28, z: -4, w: 9.2, d: 11.2, floors: 1, kind: 'barn', ruined: false },
     { id: 'f-bunker', x: -20, z: 12, w: 6.2, d: 5.2, floors: 1, kind: 'bunker_log', ruined: false },
     { id: 'f-cache', x: -36, z: -12, w: 6.2, d: 5.4, floors: 1, kind: 'bunker_log', ruined: false },
   ],
@@ -232,7 +273,7 @@ export function getBuildingFootprints(mapId: MapBiomeId = activeMapId): Building
 }
 
 export function hasRiverOnMap(mapId: MapBiomeId = activeMapId): boolean {
-  return mapId === 'river_kpp' || mapId === 'rural_village';
+  return mapId === 'river_kpp' || mapId === 'rural_village' || mapId === 'forest_frontier';
 }
 
 export function hasHarborWater(mapId: MapBiomeId = activeMapId): boolean {
@@ -278,7 +319,17 @@ export function distanceToRoad(x: number, z: number, mapId: MapBiomeId = activeM
   return Math.abs(x - roadCenterX(z, mapId));
 }
 
+export function powerlineCenterX(z: number, mapId: MapBiomeId = activeMapId): number {
+  if (mapId === 'forest_frontier') {
+    return 47 + Math.sin(z * 0.01) * 2.0;
+  }
+  return 9999;
+}
+
 export function riverCenterZ(x: number, mapId: MapBiomeId = activeMapId): number {
+  if (mapId === 'forest_frontier') {
+    return -28 + Math.sin(x * 0.032) * 5.2 - Math.cos(x * 0.018) * 2.2;
+  }
   if (mapId === 'river_kpp') {
     return 8 + Math.sin(x * 0.032) * 5.2 + Math.cos(x * 0.015) * 2.5;
   }
@@ -315,25 +366,31 @@ export interface PondDef {
 
 export const FOREST_BELTS_BY_MAP: Partial<Record<MapBiomeId, ForestBeltDef[]>> = {
   forest_frontier: [
-    { cx: -52, cz: -46, rx: 38, rz: 48, angle: 0.18, style: 'conifer', density: 1.0 },
-    { cx: 48, cz: -38, rx: 34, rz: 46, angle: -0.22, style: 'mixed', density: 0.95 },
-    { cx: -48, cz: 54, rx: 42, rz: 44, angle: -0.15, style: 'birch', density: 0.9 },
-    { cx: 52, cz: 46, rx: 38, rz: 50, angle: 0.25, style: 'conifer', density: 1.0 },
-    { cx: 4, cz: 96, rx: 56, rz: 28, angle: 0.08, style: 'mixed', density: 0.85 },
-    { cx: -4, cz: -102, rx: 48, rz: 24, angle: -0.12, style: 'dry', density: 0.72 },
+    // Distinct long windbreak shelterbelts, compact birch copses & deep woodland flanks framing sunlit meadows
+    { cx: -32, cz: -72, rx: 11, rz: 46, angle: 0.08, style: 'conifer', density: 1.0 },
+    { cx: -66, cz: -14, rx: 24, rz: 58, angle: 0.12, style: 'conifer', density: 1.0 },
+    { cx: -52, cz: 54, rx: 24, rz: 36, angle: -0.14, style: 'birch', density: 0.95 },
+    { cx: -24, cz: -10, rx: 12, rz: 14, angle: 0.25, style: 'birch', density: 0.92 },
+    { cx: 28, cz: -66, rx: 10, rz: 42, angle: -0.06, style: 'mixed', density: 0.96 },
+    { cx: 34, cz: 28, rx: 9, rz: 30, angle: 0.05, style: 'birch', density: 0.92 },
+    { cx: 82, cz: -4, rx: 24, rz: 96, angle: -0.04, style: 'conifer', density: 1.0 },
+    { cx: -24, cz: 96, rx: 32, rz: 22, angle: 0.08, style: 'mixed', density: 0.9 },
+    { cx: 48, cz: 92, rx: 26, rz: 24, angle: -0.1, style: 'conifer', density: 0.92 },
   ],
   river_kpp: [
-    { cx: -56, cz: -44, rx: 28, rz: 44, angle: 0.24, style: 'conifer', density: 0.9 },
-    { cx: 58, cz: -34, rx: 26, rz: 42, angle: -0.18, style: 'dry', density: 0.82 },
-    { cx: -54, cz: 42, rx: 28, rz: 46, angle: -0.2, style: 'birch', density: 0.88 },
-    { cx: 64, cz: 56, rx: 24, rz: 40, angle: 0.15, style: 'mixed', density: 0.85 },
+    { cx: -56, cz: -44, rx: 28, rz: 44, angle: 0.24, style: 'conifer', density: 0.92 },
+    { cx: 58, cz: -34, rx: 26, rz: 42, angle: -0.18, style: 'dry', density: 0.85 },
+    { cx: -54, cz: 42, rx: 28, rz: 46, angle: -0.2, style: 'birch', density: 0.9 },
+    { cx: 64, cz: 56, rx: 24, rz: 40, angle: 0.15, style: 'mixed', density: 0.88 },
+    { cx: -24, cz: -84, rx: 16, rz: 20, angle: 0.1, style: 'birch', density: 0.82 },
   ],
   rural_village: [
-    { cx: -56, cz: -42, rx: 24, rz: 52, angle: 0.1, style: 'birch', density: 0.9 },
-    { cx: 58, cz: -28, rx: 22, rz: 46, angle: -0.14, style: 'mixed', density: 0.86 },
-    { cx: -58, cz: 46, rx: 24, rz: 42, angle: -0.18, style: 'conifer', density: 0.92 },
-    { cx: 56, cz: 52, rx: 24, rz: 44, angle: 0.2, style: 'birch', density: 0.84 },
-    { cx: 0, cz: -96, rx: 58, rz: 18, angle: 0.04, style: 'dry', density: 0.76 },
+    { cx: -56, cz: -42, rx: 24, rz: 52, angle: 0.1, style: 'birch', density: 0.92 },
+    { cx: 58, cz: -28, rx: 22, rz: 46, angle: -0.14, style: 'mixed', density: 0.88 },
+    { cx: -58, cz: 46, rx: 24, rz: 42, angle: -0.18, style: 'conifer', density: 0.94 },
+    { cx: 56, cz: 52, rx: 24, rz: 44, angle: 0.2, style: 'birch', density: 0.86 },
+    { cx: -26, cz: 32, rx: 10, rz: 14, angle: 0.14, style: 'birch', density: 0.82 },
+    { cx: 0, cz: -96, rx: 58, rz: 18, angle: 0.04, style: 'dry', density: 0.78 },
   ],
   farmlands: [
     // Distinct agricultural windbreak shelterbelts framing sown fields
@@ -341,30 +398,49 @@ export const FOREST_BELTS_BY_MAP: Partial<Record<MapBiomeId, ForestBeltDef[]>> =
     { cx: 44, cz: 18, rx: 11, rz: 68, angle: -0.05, style: 'mixed', density: 1.0 },
     { cx: -6, cz: 82, rx: 54, rz: 12, angle: 0.12, style: 'dry', density: 0.92 },
     { cx: 8, cz: -76, rx: 52, rz: 11, angle: -0.08, style: 'conifer', density: 0.94 },
-    { cx: -78, cz: 38, rx: 22, rz: 52, angle: 0.18, style: 'conifer', density: 0.88 },
-    { cx: 78, cz: -44, rx: 20, rz: 50, angle: -0.15, style: 'birch', density: 0.85 },
+    { cx: -78, cz: 38, rx: 22, rz: 52, angle: 0.18, style: 'conifer', density: 0.9 },
+    { cx: 78, cz: -44, rx: 20, rz: 50, angle: -0.15, style: 'birch', density: 0.88 },
   ],
   ruined_city: [
-    { cx: -72, cz: -20, rx: 22, rz: 66, angle: 0.08, style: 'dry', density: 0.72 },
-    { cx: 74, cz: 18, rx: 22, rz: 66, angle: -0.1, style: 'mixed', density: 0.74 },
+    { cx: -72, cz: -20, rx: 22, rz: 66, angle: 0.08, style: 'dry', density: 0.78 },
+    { cx: 74, cz: 18, rx: 22, rz: 66, angle: -0.1, style: 'mixed', density: 0.8 },
+    { cx: -42, cz: -78, rx: 14, rz: 16, angle: 0.2, style: 'birch', density: 0.72 },
+    { cx: 42, cz: 82, rx: 14, rz: 16, angle: -0.15, style: 'dry', density: 0.72 },
   ],
   industrial_zone: [
-    { cx: -74, cz: -14, rx: 22, rz: 64, angle: 0.12, style: 'dry', density: 0.75 },
-    { cx: 76, cz: 22, rx: 22, rz: 62, angle: -0.08, style: 'birch', density: 0.78 },
+    { cx: -74, cz: -14, rx: 22, rz: 64, angle: 0.12, style: 'dry', density: 0.78 },
+    { cx: 76, cz: 22, rx: 22, rz: 62, angle: -0.08, style: 'birch', density: 0.8 },
+    { cx: 46, cz: -72, rx: 18, rz: 16, angle: 0.15, style: 'dry', density: 0.75 },
   ],
   rail_station: [
-    { cx: -66, cz: 10, rx: 24, rz: 74, angle: 0.05, style: 'birch', density: 0.82 },
-    { cx: 68, cz: -12, rx: 22, rz: 72, angle: -0.06, style: 'conifer', density: 0.82 },
+    { cx: -66, cz: 10, rx: 24, rz: 74, angle: 0.05, style: 'birch', density: 0.86 },
+    { cx: 68, cz: -12, rx: 22, rz: 72, angle: -0.06, style: 'conifer', density: 0.86 },
   ],
   abandoned_airfield: [
-    { cx: -78, cz: 0, rx: 20, rz: 82, angle: 0.04, style: 'dry', density: 0.75 },
-    { cx: 78, cz: 0, rx: 20, rz: 82, angle: -0.04, style: 'mixed', density: 0.75 },
+    { cx: -78, cz: 0, rx: 20, rz: 82, angle: 0.04, style: 'dry', density: 0.8 },
+    { cx: 78, cz: 0, rx: 20, rz: 82, angle: -0.04, style: 'mixed', density: 0.8 },
+  ],
+  coastal_port: [
+    { cx: -62, cz: -58, rx: 24, rz: 36, angle: 0.16, style: 'conifer', density: 0.85 },
+    { cx: 64, cz: -48, rx: 22, rz: 38, angle: -0.14, style: 'mixed', density: 0.82 },
+    { cx: 14, cz: -84, rx: 44, rz: 14, angle: 0.05, style: 'dry', density: 0.78 },
+  ],
+  mountain_ridge: [
+    { cx: -62, cz: -46, rx: 20, rz: 44, angle: 0.12, style: 'conifer', density: 0.84 },
+    { cx: 58, cz: -28, rx: 20, rz: 46, angle: -0.14, style: 'conifer', density: 0.82 },
+    { cx: -58, cz: 34, rx: 18, rz: 36, angle: -0.1, style: 'conifer', density: 0.76 },
+  ],
+  alpine_base: [
+    { cx: -66, cz: -52, rx: 22, rz: 48, angle: 0.08, style: 'conifer', density: 0.86 },
+    { cx: 66, cz: -48, rx: 22, rz: 48, angle: -0.08, style: 'conifer', density: 0.86 },
+    { cx: -68, cz: 46, rx: 18, rz: 42, angle: -0.12, style: 'conifer', density: 0.78 },
+    { cx: 68, cz: 46, rx: 18, rz: 42, angle: 0.12, style: 'conifer', density: 0.78 },
   ],
 };
 
 export const PONDS_BY_MAP: Partial<Record<MapBiomeId, PondDef[]>> = {
   forest_frontier: [
-    { x: 36, z: -24, rx: 10.5, rz: 8.5, waterY: -0.36 },
+    { x: 38, z: -26, rx: 10.5, rz: 8.5, waterY: -0.36 },
     { x: -48, z: 42, rx: 9.0, rz: 10.5, waterY: -0.36 },
   ],
   rural_village: [
@@ -377,6 +453,7 @@ export const PONDS_BY_MAP: Partial<Record<MapBiomeId, PondDef[]>> = {
   ],
   river_kpp: [
     { x: -44, z: 26, rx: 8.5, rz: 7.5, waterY: -0.4 },
+    { x: 48, z: -18, rx: 7.5, rz: 6.5, waterY: -0.4 },
   ],
 };
 
@@ -443,35 +520,67 @@ export function getForestBeltInfoAt(
       style = isSnowBiome(mapId) ? 'conifer' : 'mixed';
     }
   }
+  // Cleared high-voltage powerline corridor swath (просека ЛЭП) on forest_frontier
+  if (mapId === 'forest_frontier') {
+    const pDist = Math.abs(x - powerlineCenterX(z, mapId));
+    if (pDist < 9.5) {
+      const corridorFade = THREE.MathUtils.clamp((pDist - 6.5) / 3.0, 0, 1);
+      best *= corridorFade;
+    }
+  }
   return { intensity: THREE.MathUtils.clamp(best, 0, 1), style };
 }
 
 export function isForestBeltAt(x: number, z: number, mapId: MapBiomeId = activeMapId): boolean {
-  if (mapId === 'forest_frontier' && Math.abs(x - roadCenterX(z, mapId)) > 8) return true;
   return getForestBeltInfoAt(x, z, mapId).intensity > 0.25;
 }
 
 export function distanceToSideTrack(x: number, z: number, mapId: MapBiomeId = activeMapId): number {
   if (mapId === 'forest_frontier') {
-    // Western branch track from main road (-12..40) toward bunker & dugout
-    if (x < 12 && x > -46) {
-      const trackZ = -18 + Math.sin(x * 0.07) * 8 + (x + 12) * 0.22;
-      return Math.abs(z - trackZ);
+    let minDist = 9999;
+    if (x < 12 && x > -52) {
+      const trackZ = -16 + Math.sin(x * 0.07) * 5.0;
+      minDist = Math.min(minDist, Math.abs(z - trackZ));
     }
+    if (x > 8 && x < 54) {
+      const farmLaneZ = 6 + Math.sin(x * 0.08) * 3.5;
+      minDist = Math.min(minDist, Math.abs(z - farmLaneZ));
+    }
+    return minDist;
   } else if (mapId === 'rural_village') {
+    let minDist = 9999;
     if (Math.abs(x) < 48) {
-      const trackZ = 18 + Math.sin(x * 0.06) * 5.5;
-      return Math.abs(z - trackZ);
+      minDist = Math.min(minDist, Math.abs(z - (18 + Math.sin(x * 0.06) * 5.5)));
     }
+    if (x > -46 && x < 38) {
+      minDist = Math.min(minDist, Math.abs(z - (-18 + Math.cos(x * 0.07) * 3.2)));
+    }
+    return minDist;
   } else if (mapId === 'farmlands') {
+    let minDist = 9999;
     if (Math.abs(x) < 52) {
-      const trackZ = -8 + Math.cos(x * 0.05) * 6.0;
-      return Math.abs(z - trackZ);
+      minDist = Math.min(minDist, Math.abs(z - (-8 + Math.cos(x * 0.05) * 6.0)));
     }
+    if (x > -24 && x < 50) {
+      minDist = Math.min(minDist, Math.abs(z - (34 + Math.sin(x * 0.06) * 3.2)));
+    }
+    return minDist;
   } else if (mapId === 'river_kpp') {
     if (x < 22 && x > -48) {
       const trackZ = -34 + Math.sin(x * 0.08) * 4.5;
       return Math.abs(z - trackZ);
+    }
+  } else if (mapId === 'ruined_city') {
+    if (Math.abs(x) < 48) {
+      return Math.abs(z - 4);
+    }
+  } else if (mapId === 'abandoned_airfield') {
+    if (Math.abs(z) < 86 && Math.abs(x) > 14 && Math.abs(x) < 40) {
+      return Math.min(Math.abs(x - 24), Math.abs(x + 24));
+    }
+  } else if (mapId === 'alpine_base') {
+    if (z > -98 && z < -28 && x < -4 && x > -44) {
+      return Math.abs(x - (-22 + Math.sin(z * 0.05) * 5.0));
     }
   }
   return 9999;
@@ -505,15 +614,23 @@ export function groundHeightAt(x: number, z: number, mapId: MapBiomeId = activeM
 
   if (mapId === 'forest_frontier') {
     h =
-      Math.sin(x * 0.026) * Math.cos(z * 0.022) * 2.2 +
-      Math.sin(x * 0.06 + 0.8) * Math.sin(z * 0.052) * 0.75 +
-      Math.cos((x - z) * 0.015) * 1.1;
+      Math.sin(x * 0.024) * Math.cos(z * 0.02) * 2.1 +
+      Math.sin(x * 0.055 + 0.8) * Math.sin(z * 0.048) * 0.65 +
+      Math.cos((x - z) * 0.015) * 1.15;
+
+    // Elevated northwestern woodland ridge & eastern pine bank
+    if (x > 54 && Math.abs(z) < 95) {
+      h += Math.min(2.6, (x - 54) * 0.09);
+    }
+    if (x < -46 && z > 15 && z < 110) {
+      h += Math.min(2.0, (-46 - x) * 0.06);
+    }
 
     // Front-line zig-zag trench
     if (z > -92 && z < -58 && x > -34 && x < 24) {
       const trenchLine = Math.abs(z - (-76 + Math.sin(x * 0.16) * 3.8));
       if (trenchLine < 2.3) {
-        h -= (1 - trenchLine / 2.3) * 1.2;
+        h -= (1 - trenchLine / 2.3) * 1.25;
       }
     }
     // Secondary eastern flanking trench / communications ditch
@@ -522,6 +639,14 @@ export function groundHeightAt(x: number, z: number, mapId: MapBiomeId = activeM
       if (flankLine < 2.0) {
         h -= (1 - flankLine / 2.0) * 1.05;
       }
+    }
+    // Natural wooded ravine (овраг) framing the brook on the western flank
+    const ravineDist = distanceToRiver(x, z, mapId);
+    if (x < -8 && ravineDist < 9.5) {
+      const bankT = Math.max(0, 1 - ravineDist / 9.5);
+      const smoothBank = bankT * bankT * (3 - 2 * bankT);
+      const westDeepen = THREE.MathUtils.clamp((-8 - x) / 36, 0.25, 1.0);
+      h -= smoothBank * 1.45 * westDeepen;
     }
   } else if (mapId === 'river_kpp') {
     h =
@@ -535,6 +660,11 @@ export function groundHeightAt(x: number, z: number, mapId: MapBiomeId = activeM
     if (z > -22 && z < -10 && x > -24 && x < 8) {
       const dTrench = Math.abs(z - (-16 + Math.sin(x * 0.22) * 1.8));
       if (dTrench < 1.8) h -= (1 - dTrench / 1.8) * 0.92;
+    }
+    // Flood-channel gully on western bank
+    if (x < -24 && z > -20 && z < 8) {
+      const gul = Math.abs(x - (-34 + Math.sin(z * 0.14) * 2.5));
+      if (gul < 4.5) h -= (1 - gul / 4.5) * 0.85;
     }
   } else if (mapId === 'rural_village') {
     h =
@@ -565,23 +695,28 @@ export function groundHeightAt(x: number, z: number, mapId: MapBiomeId = activeM
       h = THREE.MathUtils.lerp(h, 1.1, indBlend * 0.92);
     }
   } else if (mapId === 'mountain_ridge') {
-    // Rising ridge toward the north + canyon walls on flanks
+    // Rising ridge toward the north + canyon walls on flanks + central granite gully
     const northClimb = THREE.MathUtils.clamp((z + 115) / 210, 0, 1) * 9.0;
     const ridgeNoise =
       Math.sin(x * 0.026) * Math.cos(z * 0.024) * 2.8 +
       Math.cos((x + z) * 0.019) * 1.6;
     const cliffFlanks = Math.abs(x) > 46 ? Math.pow((Math.abs(x) - 46) / 18, 1.35) * 4.8 : 0;
-    h = northClimb + ridgeNoise + cliffFlanks;
+    let gully = 0;
+    if (x > 16 && x < 42 && z > -70 && z < 20) {
+      const gd = Math.abs(x - (28 + Math.sin(z * 0.08) * 3.5));
+      if (gd < 5.5) gully = -(1 - gd / 5.5) * 1.35;
+    }
+    h = northClimb + ridgeNoise + cliffFlanks + gully;
   } else if (mapId === 'farmlands') {
     h =
       Math.sin(x * 0.018) * Math.cos(z * 0.016) * 2.1 +
       Math.sin(x * 0.045) * Math.sin(z * 0.04) * 0.45;
-    // Roadside irrigation / drainage ditch along field belt
-    if (Math.abs(z) < 62) {
-      const ditchDist = Math.abs(x - (-34 + Math.sin(z * 0.04) * 2.2));
-      if (ditchDist < 1.9) {
-        h -= (1 - ditchDist / 1.9) * 0.72;
-      }
+    // Irrigation / drainage ditches framing both field shelterbelts
+    if (Math.abs(z) < 70) {
+      const ditchW = Math.abs(x - (-34 + Math.sin(z * 0.04) * 2.2));
+      if (ditchW < 1.9) h -= (1 - ditchW / 1.9) * 0.72;
+      const ditchE = Math.abs(x - (34 + Math.cos(z * 0.04) * 2.0));
+      if (ditchE < 1.8) h -= (1 - ditchE / 1.8) * 0.65;
     }
   } else if (mapId === 'coastal_port') {
     h = Math.sin(x * 0.02) * Math.cos(z * 0.02) * 1.15;
@@ -647,10 +782,17 @@ export function groundHeightAt(x: number, z: number, mapId: MapBiomeId = activeM
 
   if (hasRiverOnMap(mapId)) {
     const rivDist = distanceToRiver(x, z, mapId);
-    const width = mapId === 'river_kpp' ? 7.6 : 5.6;
+    const width = mapId === 'river_kpp' ? 7.6 : mapId === 'forest_frontier' ? 3.5 : 5.6;
     if (rivDist < width) {
       const t = Math.max(0, 1 - rivDist / width);
-      h = THREE.MathUtils.lerp(h, mapId === 'river_kpp' ? -1.35 : -0.9, t * 0.92);
+      const fordShallow = mapId === 'forest_frontier' && x > 22 && x < 31 ? 0.55 : 0;
+      const bedDepth =
+        mapId === 'river_kpp'
+          ? -1.35
+          : mapId === 'forest_frontier'
+          ? -0.68 + fordShallow
+          : -0.9;
+      h = THREE.MathUtils.lerp(h, bedDepth, t * 0.92);
     }
   }
 
@@ -663,6 +805,7 @@ export function groundHeightAt(x: number, z: number, mapId: MapBiomeId = activeM
   }
 
   const rd = distanceToRoad(x, z, mapId);
+  const trackD = distanceToSideTrack(x, z, mapId);
   if (rd < 7.2 && !(mapId === 'coastal_port' && z > 80)) {
     const roadBlend = Math.max(0, 1 - rd / 7.2);
     const roadBase =
@@ -682,10 +825,26 @@ export function groundHeightAt(x: number, z: number, mapId: MapBiomeId = activeM
     h = THREE.MathUtils.lerp(h, roadBase, roadBlend * 0.9);
   }
 
-  const trackD = distanceToSideTrack(x, z, mapId);
+  // Roadside drainage ditches (кюветы) flanking rural/woodland roads
+  if (
+    (mapId === 'forest_frontier' || mapId === 'rural_village' || mapId === 'farmlands') &&
+    rd > 3.9 &&
+    rd < 6.4 &&
+    distanceToRiver(x, z, mapId) > 7.5 &&
+    trackD > 3.2 &&
+    Math.abs(z) < 138
+  ) {
+    const ditchT = 1 - Math.abs(rd - 5.15) / 1.25;
+    if (ditchT > 0) {
+      h -= ditchT * ditchT * (mapId === 'forest_frontier' ? 0.46 : 0.36);
+    }
+  }
+
   if (trackD < 3.4) {
     const tb = 1 - trackD / 3.4;
-    h -= tb * 0.09; // gentle tire-rut flattening
+    // Twin shallow wheel-rut indentation along dirt tracks
+    const rut = Math.exp(-Math.pow(trackD - 0.85, 2) * 3.5) * 0.09;
+    h -= tb * 0.07 + rut;
   }
 
   const bfps = MAP_BUILDING_FOOTPRINTS[mapId];
@@ -803,9 +962,14 @@ export function walkableHeightAt(
 export function getZoneNameAt(x: number, z: number, mapId: MapBiomeId = activeMapId): string {
   switch (mapId) {
     case 'forest_frontier':
+      if (hasRiverOnMap(mapId) && distanceToRiver(x, z, mapId) < 7.5) {
+        return x < -8 ? 'Лесной овраг и ручей' : 'Мост и брод через ручей';
+      }
+      if (Math.abs(x - powerlineCenterX(z, mapId)) < 11) return 'Просека ЛЭП';
       if (z < -56) return 'Передовая полоса окопов';
-      if (z < 5) return 'Густой хвойный массив';
-      if (z < 55) return 'Лесной кордон · Узел РЭБ';
+      if (x > 10 && x < 38 && z > -16 && z < 26) return 'Заброшенная усадьба и кордон';
+      if (x < -22 && z > -24 && z < 32) return 'Западный лесной массив';
+      if (z < 50) return 'Полевые лесополосы';
       return 'Северная опушка';
     case 'river_kpp':
       if (hasRiverOnMap(mapId) && distanceToRiver(x, z, mapId) < 7) return 'Речная переправа';
@@ -870,7 +1034,11 @@ export function surfaceTypeAt(
       }
     }
   }
-  if (hasRiverOnMap(mapId) && distanceToRiver(x, z, mapId) < 4.2 && groundHeightAt(x, z, mapId) < -0.22) {
+  if (
+    hasRiverOnMap(mapId) &&
+    distanceToRiver(x, z, mapId) < (mapId === 'forest_frontier' ? 2.4 : 4.2) &&
+    groundHeightAt(x, z, mapId) < -0.18
+  ) {
     return 'water';
   }
   const pond = getPondProximityAt(x, z, mapId);
@@ -912,7 +1080,8 @@ export function surfaceTypeAt(
 export function createTerrainMesh(
   textures: GameTextureSet,
   segments: number,
-  mapId: MapBiomeId = activeMapId
+  mapId: MapBiomeId = activeMapId,
+  detailTier = 2
 ): THREE.Mesh {
   const size = 540;
   const geo = new THREE.PlaneGeometry(size, size, segments, segments);
@@ -936,6 +1105,12 @@ export function createTerrainMesh(
     roughness: 0.9,
     metalness: 0.03,
   });
+  const detailUniform = { value: detailTier };
+  const wetnessUniform = { value: 0 };
+  const timeUniform = { value: 0 };
+  mat.userData.terrainDetailUniform = detailUniform;
+  mat.userData.terrainWetnessUniform = wetnessUniform;
+  mat.userData.terrainTimeUniform = timeUniform;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSnowMap = { value: textures.snow };
@@ -943,6 +1118,9 @@ export function createTerrainMesh(
     shader.uniforms.uAsphaltMap = { value: textures.asphalt };
     shader.uniforms.uSandMap = { value: textures.sand };
     shader.uniforms.uMudMap = { value: textures.mud };
+    shader.uniforms.uDetailTier = detailUniform;
+    shader.uniforms.uWetness = wetnessUniform;
+    shader.uniforms.uTime = timeUniform;
 
     shader.vertexShader =
       `attribute vec4 aSurfaceMix;\nattribute vec4 aExtraMix;\nvarying vec2 vWorldXZ;\nvarying vec4 vSurfMix;\nvarying vec4 vExtraMix;\n` +
@@ -952,7 +1130,7 @@ export function createTerrainMesh(
       );
 
     shader.fragmentShader =
-      `uniform sampler2D uSnowMap;\nuniform sampler2D uGravelMap;\nuniform sampler2D uAsphaltMap;\nuniform sampler2D uSandMap;\nuniform sampler2D uMudMap;\nvarying vec2 vWorldXZ;\nvarying vec4 vSurfMix;\nvarying vec4 vExtraMix;\n` +
+      `uniform sampler2D uSnowMap;\nuniform sampler2D uGravelMap;\nuniform sampler2D uAsphaltMap;\nuniform sampler2D uSandMap;\nuniform sampler2D uMudMap;\nuniform float uDetailTier;\nuniform float uWetness;\nuniform float uTime;\nvarying vec2 vWorldXZ;\nvarying vec4 vSurfMix;\nvarying vec4 vExtraMix;\n` +
       `float hashTerrain(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n` +
       `vec2 hashTerrain2(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }\n` +
       `float noiseTerrain(vec2 p){\n  vec2 i = floor(p); vec2 f = fract(p); f = f*f*(3.0-2.0*f);\n  return mix(mix(hashTerrain(i), hashTerrain(i+vec2(1.0,0.0)), f.x), mix(hashTerrain(i+vec2(0.0,1.0)), hashTerrain(i+vec2(1.0,1.0)), f.x), f.y);\n}\n` +
@@ -963,51 +1141,67 @@ export function createTerrainMesh(
           `
           #ifdef USE_MAP
             mat2 rotA = mat2(0.802, -0.597, 0.597, 0.802);
-            mat2 rotB = mat2(0.942, 0.335, -0.335, 0.942);
             vec2 uvA = (rotA * vWorldXZ) * 0.21;
-            vec2 uvB = (rotB * vWorldXZ) * 0.058;
-            float blendN = noiseTerrain(vWorldXZ * 0.075);
-
             vec4 texA = texture2D(map, uvA);
-            vec4 texB = texture2D(map, uvB);
-            vec4 soilSample = mix(texA, texB, blendN);
+            vec4 soilSample = texA;
+            vec4 snowSample = texture2D(uSnowMap, uvA * 0.9);
+            float macroMod = 1.0;
 
-            vec4 snowSample = mix(texture2D(uSnowMap, uvA * 0.9), texture2D(uSnowMap, uvB * 1.1), blendN);
-            vec4 gravelSample = texture2D(uGravelMap, vWorldXZ * 0.22);
-            vec4 asphaltSample = texture2D(uAsphaltMap, vWorldXZ * 0.18);
-            vec4 sandSample = texture2D(uSandMap, vWorldXZ * 0.24);
-            vec4 mudSample = texture2D(uMudMap, vWorldXZ * 0.24);
+            if (uDetailTier >= 0.5) {
+              mat2 rotB = mat2(0.942, 0.335, -0.335, 0.942);
+              vec2 uvB = (rotB * vWorldXZ) * 0.058;
+              float blendN = noiseTerrain(vWorldXZ * 0.075);
+              vec4 texB = texture2D(map, uvB);
+              soilSample = mix(texA, texB, blendN);
+              snowSample = mix(snowSample, texture2D(uSnowMap, uvB * 1.1), blendN);
+              macroMod = 0.9 + noiseTerrain(vWorldXZ * 0.14) * 0.2;
+            }
 
-            vec4 finalTex = mix(soilSample, gravelSample, clamp(vSurfMix.x, 0.0, 1.0));
-            finalTex = mix(finalTex, asphaltSample, clamp(vSurfMix.z, 0.0, 1.0));
-            finalTex = mix(finalTex, snowSample, clamp(vSurfMix.w, 0.0, 1.0));
-            finalTex = mix(finalTex, sandSample, clamp(vExtraMix.x, 0.0, 1.0));
-            finalTex = mix(finalTex, mudSample, clamp(vExtraMix.y, 0.0, 1.0));
+            vec4 finalTex = soilSample;
+            if (vSurfMix.x > 0.01) finalTex = mix(finalTex, texture2D(uGravelMap, vWorldXZ * 0.22), clamp(vSurfMix.x, 0.0, 1.0));
+            if (vSurfMix.z > 0.01) finalTex = mix(finalTex, texture2D(uAsphaltMap, vWorldXZ * 0.18), clamp(vSurfMix.z, 0.0, 1.0));
+            if (vSurfMix.w > 0.01) finalTex = mix(finalTex, snowSample, clamp(vSurfMix.w, 0.0, 1.0));
+            if (vExtraMix.x > 0.01) finalTex = mix(finalTex, texture2D(uSandMap, vWorldXZ * 0.24), clamp(vExtraMix.x, 0.0, 1.0));
+            if (vExtraMix.y > 0.01) finalTex = mix(finalTex, texture2D(uMudMap, vWorldXZ * 0.24), clamp(vExtraMix.y, 0.0, 1.0));
 
-            float macroMod = 0.9 + noiseTerrain(vWorldXZ * 0.14) * 0.2;
             diffuseColor *= vec4(finalTex.rgb * macroMod, 1.0);
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.68, 0.62, 0.56), clamp(vSurfMix.y * 0.6, 0.0, 0.6));
+
+            // Rain puddles & wet ground darkening
+            float puddleMask = 0.0;
+            if (uWetness > 0.01) {
+              float wetN = noiseTerrain(vWorldXZ * 0.13) * 0.65 + noiseTerrain(vWorldXZ * 0.41) * 0.35;
+              float thresh = mix(0.86, 0.54, clamp(uWetness, 0.0, 1.0));
+              puddleMask = smoothstep(thresh, thresh + 0.09, wetN) * (1.0 - clamp(vSurfMix.w, 0.0, 1.0));
+              float dampScale = 1.0 - clamp(uWetness, 0.0, 1.0) * 0.24 * (1.0 - vSurfMix.w * 0.7);
+              diffuseColor.rgb *= dampScale;
+              diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.56, 0.60, 0.65), puddleMask * 0.72);
+            }
 
             // Procedural blast scorch, ash speckles, and fractured spall aggregate inside craters
             float scorchAmt = clamp(vExtraMix.z, 0.0, 1.0);
             if (scorchAmt > 0.015) {
-              float sootDetail = noiseTerrain(vWorldXZ * 1.85);
-              float fineGrit = noiseTerrain(vWorldXZ * 6.4);
-              vec2 tVor = voronoiTerrainCrack(vWorldXZ * 2.1);
-              float tCrack = (1.0 - smoothstep(0.02, 0.11, tVor.y)) * smoothstep(0.18, 0.65, scorchAmt);
-              float tSpall = smoothstep(0.42, 0.75, tVor.x + (fineGrit - 0.5) * 0.3) * smoothstep(0.32, 0.85, scorchAmt);
-              float pavedWeight = clamp(vSurfMix.z + vSurfMix.x * 0.45, 0.0, 1.0);
+              if (uDetailTier < 0.5) {
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.05, 0.045, 0.04), scorchAmt * 0.85);
+              } else {
+                float sootDetail = noiseTerrain(vWorldXZ * 1.85);
+                float fineGrit = noiseTerrain(vWorldXZ * 6.4);
+                vec2 tVor = voronoiTerrainCrack(vWorldXZ * 2.1);
+                float tCrack = (1.0 - smoothstep(0.02, 0.11, tVor.y)) * smoothstep(0.18, 0.65, scorchAmt);
+                float tSpall = smoothstep(0.42, 0.75, tVor.x + (fineGrit - 0.5) * 0.3) * smoothstep(0.32, 0.85, scorchAmt);
+                float pavedWeight = clamp(vSurfMix.z + vSurfMix.x * 0.45, 0.0, 1.0);
 
-              vec3 charCol = mix(vec3(0.04, 0.034, 0.03), vec3(0.12, 0.095, 0.075), sootDetail * 0.65);
-              vec3 ashCol = vec3(0.24, 0.225, 0.21);
-              vec3 spallAgg = mix(vec3(0.27, 0.24, 0.20), vec3(0.38, 0.36, 0.33), pavedWeight);
+                vec3 charCol = mix(vec3(0.04, 0.034, 0.03), vec3(0.12, 0.095, 0.075), sootDetail * 0.65);
+                vec3 ashCol = vec3(0.24, 0.225, 0.21);
+                vec3 spallAgg = mix(vec3(0.27, 0.24, 0.20), vec3(0.38, 0.36, 0.33), pavedWeight);
 
-              vec3 blastCol = mix(charCol, ashCol, smoothstep(0.62, 0.92, fineGrit) * 0.5);
-              blastCol = mix(blastCol, spallAgg, tSpall * (0.35 + pavedWeight * 0.55));
-              blastCol = mix(blastCol, vec3(0.018, 0.016, 0.014), tCrack * 0.88);
+                vec3 blastCol = mix(charCol, ashCol, smoothstep(0.62, 0.92, fineGrit) * 0.5);
+                blastCol = mix(blastCol, spallAgg, tSpall * (0.35 + pavedWeight * 0.55));
+                blastCol = mix(blastCol, vec3(0.018, 0.016, 0.014), tCrack * 0.88);
 
-              float scorchMix = clamp(scorchAmt * (0.72 + 0.28 * sootDetail), 0.0, 0.95);
-              diffuseColor.rgb = mix(diffuseColor.rgb, blastCol, scorchMix);
+                float scorchMix = clamp(scorchAmt * (0.72 + 0.28 * sootDetail), 0.0, 0.95);
+                diffuseColor.rgb = mix(diffuseColor.rgb, blastCol, scorchMix);
+              }
             }
           #endif
           `
@@ -1016,7 +1210,13 @@ export function createTerrainMesh(
           '#include <roughnessmap_fragment>',
           `
           #include <roughnessmap_fragment>
-          roughnessFactor = clamp(mix(roughnessFactor, 0.98, clamp(vExtraMix.z * 0.9, 0.0, 0.9)), 0.1, 1.0);
+          roughnessFactor = clamp(mix(roughnessFactor, 0.98, clamp(vExtraMix.z * 0.9, 0.0, 0.9)), 0.06, 1.0);
+          if (uWetness > 0.01) {
+            float wetN_r = noiseTerrain(vWorldXZ * 0.13) * 0.65 + noiseTerrain(vWorldXZ * 0.41) * 0.35;
+            float thresh_r = mix(0.86, 0.54, clamp(uWetness, 0.0, 1.0));
+            float puddleR = smoothstep(thresh_r, thresh_r + 0.09, wetN_r) * (1.0 - clamp(vSurfMix.w, 0.0, 1.0));
+            roughnessFactor = mix(roughnessFactor, mix(roughnessFactor * 0.52, 0.07, puddleR), clamp(uWetness * 1.15, 0.0, 1.0));
+          }
           `
         )
         .replace(
@@ -1036,12 +1236,23 @@ export function createTerrainMesh(
             vec2 uvNA = (rotNA * vWorldXZ) * 0.21;
             vec3 mapN = texture2D( normalMap, uvNA ).xyz * 2.0 - 1.0;
             mapN.xy *= normalScale * (1.0 - vSurfMix.w * 0.45);
-            if (vExtraMix.z > 0.05) {
+            if (uDetailTier >= 0.5 && vExtraMix.z > 0.05) {
               float cN1 = noiseTerrain(vWorldXZ * 3.8);
               float cN2 = noiseTerrain(vWorldXZ * 3.8 + vec2(0.15, 0.0));
               float cN3 = noiseTerrain(vWorldXZ * 3.8 + vec2(0.0, 0.15));
               mapN.x += (cN2 - cN1) * vExtraMix.z * 2.6;
               mapN.y += (cN3 - cN1) * vExtraMix.z * 2.6;
+            }
+            if (uDetailTier >= 0.5 && uWetness > 0.25) {
+              float wetN_n = noiseTerrain(vWorldXZ * 0.13) * 0.65 + noiseTerrain(vWorldXZ * 0.41) * 0.35;
+              float thresh_n = mix(0.86, 0.54, clamp(uWetness, 0.0, 1.0));
+              float puddleN = smoothstep(thresh_n, thresh_n + 0.09, wetN_n) * (1.0 - clamp(vSurfMix.w, 0.0, 1.0));
+              if (puddleN > 0.15) {
+                float rWave = sin(vWorldXZ.x * 16.0 + uTime * 8.5) * cos(vWorldXZ.y * 16.0 - uTime * 7.2);
+                mapN.xy *= (1.0 - puddleN * 0.85);
+                mapN.x += rWave * 0.045 * puddleN;
+                mapN.y -= rWave * 0.045 * puddleN;
+              }
             }
             normal = normalize( tbn * mapN );
           #endif
@@ -1054,6 +1265,40 @@ export function createTerrainMesh(
   mesh.name = 'terrain';
   refreshTerrainMeshRegion(mesh, 0, 0, 300, mapId);
   return mesh;
+}
+
+export function updateTerrainWetnessUniform(terrainMesh: THREE.Mesh, wetness: number, timeSec: number): void {
+  const mat = terrainMesh.material as THREE.MeshStandardMaterial;
+  if (mat.userData.terrainWetnessUniform) {
+    (mat.userData.terrainWetnessUniform as { value: number }).value = THREE.MathUtils.clamp(wetness, 0, 1);
+  }
+  if (mat.userData.terrainTimeUniform) {
+    (mat.userData.terrainTimeUniform as { value: number }).value = timeSec;
+  }
+}
+
+export function isPointInsideBuilding(
+  x: number,
+  y: number,
+  z: number,
+  mapId: MapBiomeId = activeMapId
+): BuildingFootprint | null {
+  const list = MAP_BUILDING_FOOTPRINTS[mapId];
+  if (!list) return null;
+  const gY = groundHeightAt(x, z, mapId);
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    if (b.ruined) continue;
+    if (
+      Math.abs(x - b.x) < b.w * 0.46 &&
+      Math.abs(z - b.z) < b.d * 0.46 &&
+      y >= gY - 2.6 &&
+      y <= gY + b.floors * 3.6 + 0.6
+    ) {
+      return b;
+    }
+  }
+  return null;
 }
 
 const _cForest = new THREE.Color(0x28361f);
@@ -1165,56 +1410,104 @@ export function refreshTerrainMeshRegion(
     };
 
     if (mapId === 'forest_frontier') {
-      _cTmp.copy(_cForest).lerp(_cMoss, 0.5 + 0.5 * Math.sin(x * 0.05 + z * 0.04));
+      // Rich meadow grass greens vs golden clover patches in open fields (belts darken below!)
+      const meadowMix = 0.5 + 0.5 * Math.sin(x * 0.045 + z * 0.038);
+      _cTmp.copy(_cField).lerp(_cFarmland, meadowMix * 0.36);
+      // Abandoned farmstead worn courtyard soil around f-barn / f-outpost
+      if (x > 8 && x < 36 && z > -14 && z < 24) {
+        const yardD = Math.hypot((x - 21) / 14, (z - 6) / 18);
+        if (yardD < 1.0) {
+          const yw = 1 - yardD;
+          _cTmp.lerp(_cVillage, yw * 0.72);
+          mix.roadW = Math.max(mix.roadW, yw * 0.42);
+        }
+      }
+      // Cleared dry grass/heather tone under the high-voltage ЛЭП corridor
+      const lepD = Math.abs(x - powerlineCenterX(z, mapId));
+      if (lepD < 9.5) {
+        const lw = THREE.MathUtils.clamp(1 - lepD / 9.5, 0, 1);
+        _cTmp.lerp(_cFarmland, lw * 0.48);
+      }
     } else if (mapId === 'river_kpp') {
-      _cTmp.copy(_cField);
+      const meadowW = 0.5 + 0.5 * Math.cos(x * 0.04 + z * 0.05);
+      _cTmp.copy(_cField).lerp(_cFarmland, meadowW * 0.28);
+      if (z < -4 && Math.abs(x) < 30) {
+        _cTmp.lerp(_cVillage, 0.35);
+      }
       if (z > 24 && z < 84 && Math.abs(x) < 42) {
         mix.concW = 0.65;
-        _cTmp.lerp(_cCity, 0.6);
+        _cTmp.lerp(_cCity, 0.62);
       }
     } else if (mapId === 'rural_village') {
-      _cTmp.copy(z > -44 && z < 78 && Math.abs(x) < 48 ? _cVillage : _cField);
+      const meadowW = 0.5 + 0.5 * Math.sin(x * 0.05 - z * 0.04);
+      _cTmp.copy(_cField).lerp(_cFarmland, meadowW * 0.32);
+      if (z > -44 && z < 78 && Math.abs(x) < 48) {
+        _cTmp.lerp(_cVillage, 0.72);
+        // Trampled dusty yards near village street
+        if (rd < 16) mix.roadW = Math.max(mix.roadW, 0.28);
+      }
     } else if (mapId === 'ruined_city') {
       _cTmp.copy(Math.abs(x) < 52 && z > -80 && z < 90 ? _cCity : _cField);
-      if (Math.abs(x) < 46 && z > -76 && z < 86) mix.concW = 0.72;
+      if (Math.abs(x) < 46 && z > -76 && z < 86) {
+        mix.concW = 0.72;
+        if (Math.abs(z - 4) < 5.2) {
+          mix.concW = 0.92;
+          _cTmp.lerp(_cAsphalt, 0.82);
+        }
+      }
     } else if (mapId === 'industrial_zone') {
       _cTmp.copy(Math.abs(x) < 54 && z > -74 && z < 88 ? _cIndustry : _cField);
-      if (Math.abs(x) < 48 && z > -68 && z < 82) mix.concW = 0.65;
+      if (Math.abs(x) < 48 && z > -68 && z < 82) {
+        mix.concW = 0.65;
+        const oilPatch = Math.max(0, Math.sin(x * 0.09) * Math.cos(z * 0.08));
+        _cTmp.lerp(_cAsphalt, oilPatch * 0.45);
+      }
     } else if (mapId === 'farmlands') {
+      // Alternating harvested wheat stubble & dark plowed soil strips separated by grass field margins
+      const fieldStrip = Math.sin(z * 0.036);
       const furrow = 0.5 + 0.5 * Math.sin(x * 0.55);
-      _cTmp.copy(_cFarmland).lerp(_cField, furrow * 0.45);
-      if (Math.abs(x) < 35 && Math.abs(z) < 52 && Math.sin(z * 0.08) > 0.1) {
-        mix.roadW = 0.35;
+      if (fieldStrip > 0.15) {
+        _cTmp.copy(_cFarmland).lerp(_cDirt, furrow * 0.35);
+      } else {
+        _cTmp.copy(_cField).lerp(_cFarmland, furrow * 0.5);
+      }
+      if (Math.abs(x) < 35 && Math.abs(z) < 52 && fieldStrip > 0.1) {
+        mix.roadW = 0.38;
       }
     } else if (mapId === 'coastal_port') {
       _cTmp.copy(z > 76 ? _cSand : Math.abs(x) < 56 && z > -64 && z < 78 ? _cCity : _cField);
-      if (z > 76) mix.sandW = 0.65;
-      if (Math.abs(x) < 52 && z > -58 && z < 78) mix.concW = 0.78;
+      if (z > 76) mix.sandW = 0.68;
+      if (Math.abs(x) < 52 && z > -58 && z < 78) mix.concW = 0.8;
+      if (x < -20 && z > 32 && z < 78) _cTmp.lerp(_cRock, 0.55);
     } else if (mapId === 'abandoned_airfield') {
       _cTmp.copy(Math.abs(x) < 54 && z > -112 && z < 112 ? _cCity : _cField);
-      if (Math.abs(x) < 20 && z > -112 && z < 112) {
-        mix.concW = 0.92;
+      if (Math.abs(x) < 16 && z > -112 && z < 112) {
+        mix.concW = 0.94;
         _cTmp.copy(_cAsphalt);
       } else if (Math.abs(x) < 50 && z > -88 && z < 88) {
         mix.concW = 0.58;
+        const mossCrack = Math.max(0, Math.sin(x * 0.18 + z * 0.12));
+        _cTmp.lerp(_cMoss, mossCrack * 0.28);
       }
     } else if (mapId === 'rail_station') {
       _cTmp.copy(Math.abs(x) < 52 && z > -86 && z < 94 ? _cCity : _cField);
       if (x > 0 && x < 18 && z > -118 && z < 118) {
         mix.roadW = 0.9;
-        _cTmp.lerp(_cIndustry, 0.75);
+        _cTmp.lerp(_cIndustry, 0.78);
       } else if (Math.abs(x) < 44 && z > -64 && z < 76) {
-        mix.concW = 0.64;
+        mix.concW = 0.66;
       }
     } else if (mapId === 'mountain_ridge') {
-      const snowBlend = THREE.MathUtils.clamp((y - 2.2) / 5.5, 0.2, 0.9);
+      const gullyDry = x > 18 && x < 38 && z > -66 && z < 18 ? 0.25 : 0;
+      const snowBlend = THREE.MathUtils.clamp((y - 2.4) / 5.5 - gullyDry, 0.18, 0.9);
       _cTmp.copy(_cRock).lerp(_cSnow, snowBlend);
-      mix.snowW = snowBlend * 0.85;
+      mix.snowW = snowBlend * 0.86;
+      if (Math.abs(x) > 46) _cTmp.lerp(_cAsphalt, 0.3);
     } else {
       _cTmp.copy(_cSnow);
       mix.snowW = 0.92;
       if (Math.abs(x) > 65 || Math.abs(z) > 115) {
-        const slopeMix = THREE.MathUtils.clamp((y - 3.2) * 0.12, 0, 0.75);
+        const slopeMix = THREE.MathUtils.clamp((y - 3.2) * 0.12, 0, 0.78);
         _cTmp.lerp(_cRock, slopeMix);
         mix.snowW = 1 - slopeMix;
       }
@@ -1227,9 +1520,10 @@ export function refreshTerrainMeshRegion(
       }
     }
 
-    if (hasRiverOnMap(mapId) && rv < 8.0) {
-      mix.mudW = Math.max(0, 1 - rv / 8.0);
-      _cTmp.lerp(_cMud, mix.mudW * 0.88);
+    if (hasRiverOnMap(mapId) && rv < (mapId === 'forest_frontier' ? 4.8 : 8.0)) {
+      const bankSpan = mapId === 'forest_frontier' ? 4.8 : 8.0;
+      mix.mudW = Math.max(0, 1 - rv / bankSpan);
+      _cTmp.lerp(_cMud, mix.mudW * 0.85);
     }
 
     // Pond shorelines & muddy banks
@@ -1241,12 +1535,25 @@ export function refreshTerrainMeshRegion(
       _cTmp.lerp(_cMud, bankW * 0.85);
     }
 
-    // Forest belt leaf/needle litter transition
+    // Forest belt leaf/needle litter transition & damp canopy shadow floor
     const beltInfo = getForestBeltInfoAt(x, z, mapId);
     if (beltInfo.intensity > 0.05 && !isSnowBiome(mapId)) {
       const litterColor = beltInfo.style === 'dry' ? _cDirt : beltInfo.style === 'birch' ? _cMoss : _cForest;
-      _cTmp.lerp(litterColor, beltInfo.intensity * 0.65);
-      mix.mudW = Math.max(mix.mudW, beltInfo.intensity * 0.25);
+      _cTmp.lerp(litterColor, beltInfo.intensity * (mapId === 'forest_frontier' ? 0.86 : 0.65));
+      mix.mudW = Math.max(mix.mudW, beltInfo.intensity * (mapId === 'forest_frontier' ? 0.48 : 0.25));
+    }
+
+    // Roadside drainage ditches damp grass/earth darkening
+    if (
+      (mapId === 'forest_frontier' || mapId === 'rural_village' || mapId === 'farmlands') &&
+      rd > 3.9 &&
+      rd < 6.4 &&
+      rv > 7.5 &&
+      distanceToSideTrack(x, z, mapId) > 3.2
+    ) {
+      const ditchW = Math.max(0, 1 - Math.abs(rd - 5.15) / 1.25);
+      _cTmp.lerp(_cMud, ditchW * 0.52);
+      mix.mudW = Math.max(mix.mudW, ditchW * 0.42);
     }
 
     // Secondary dirt country track surface blend

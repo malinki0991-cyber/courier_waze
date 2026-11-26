@@ -9,7 +9,7 @@ import type {
 import type { CharacterCustomization } from '../shared/character';
 
 export type DifficultyLevel = 'recruit' | 'soldier' | 'veteran';
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 export type WeatherMode = 'clear' | 'mist' | 'rain' | 'overcast' | 'storm' | 'snow';
 export type TimeOfDayMode = 'dawn' | 'day' | 'dusk' | 'night';
 
@@ -286,9 +286,13 @@ export interface GameSettings {
   fov: number;
   masterVolume: number;
   sfxVolume: number;
+  ambientVolume: number;
+  uiVolume: number;
   radioVolume: number;
   musicVolume: number;
   rainEnabled: boolean;
+  dynamicWeather: boolean;
+  dynamicTimeOfDay: boolean;
 }
 
 export interface PlayerCareerStats {
@@ -301,6 +305,25 @@ export interface PlayerCareerStats {
   vehiclesDrivenMeters: number;
   survivorsRescued: number;
   playTimeSeconds: number;
+  matchesPlayed: number;
+  matchesWon: number;
+  shotsFired: number;
+  shotsHit: number;
+}
+
+export interface MatchHistoryEntry {
+  id: string;
+  date: string;
+  title: string;
+  mode: GameModeId | MultiplayerModeId;
+  mapId: MapBiomeId;
+  classId: string;
+  outcome: 'win' | 'loss';
+  kills: number;
+  headshots: number;
+  accuracyPct: number;
+  durationSec: number;
+  xpEarned: number;
 }
 
 export interface JournalEntry {
@@ -320,6 +343,7 @@ export interface SaveProgress {
   highestUnlockedMission: number;
   completedMissions: number[];
   lastMissionIndex: number;
+  selectedClassId: string;
   unlockedItems: string[];
   activeLoadout: PlayerLoadout;
   savedPresets: PlayerLoadout[];
@@ -328,6 +352,7 @@ export interface SaveProgress {
   achievements: string[];
   stats: PlayerCareerStats;
   journal: JournalEntry[];
+  matchHistory: MatchHistoryEntry[];
   campaignChoices: Record<string, string>;
   settings: GameSettings;
 }
@@ -372,6 +397,15 @@ export interface HudSnapshot {
   flashlightOn: boolean;
   nvgActive: boolean;
   cameraMode: CameraMode;
+  thirdPersonView: boolean;
+  indoorAcoustic: boolean;
+  groundWetness: number;
+  classId: string;
+  className: string;
+  classAbilityName: string;
+  classAbilityCooldown: number;
+  classAbilityMaxCooldown: number;
+  classAbilityActiveTimer: number;
   vehicleKind: VehicleKind | null;
   vehicleName: string | null;
   vehicleSpeedKmh: number;

@@ -3,9 +3,10 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { SpatialAudioEngine } from './audio';
+import { applySoldierRigLOD } from './characterBuilder';
+import { detectMobileDevice, RenderProfile, resolveRenderProfile } from './graphicsProfile';
 import type {
   CapturePointNetState,
   ChatMessagePayload,
@@ -42,6 +43,7 @@ import {
   createSoldierRig,
   createSteelTargetMesh,
   createVehicleModel,
+  CullableWorldChunk,
   disposeObject3D,
   DroneModel,
   FirstPersonRig,
@@ -164,6 +166,8 @@ interface SquadActor {
   lastGoalX: number;
   lastGoalZ: number;
   scanYaw: number;
+  reloadTimer: number;
+  shotsFired: number;
 }
 
 interface EnemyActor {
@@ -180,10 +184,13 @@ interface EnemyActor {
   spottedTimer: number;
   fireCooldown: number;
   burstLeft: number;
+  burstsFired: number;
+  reloadTimer: number;
   muzzleTimer: number;
   flinchTimer: number;
   coverTimer: number;
   coverSpot: { x: number; z: number } | null;
+  flankSide: number;
   phase: number;
   patrolAnchor: THREE.Vector3;
   patrolTarget: THREE.Vector3;
@@ -301,13 +308,49 @@ const _proj = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
+const _warmTint = new THREE.Color(0xffb56b);
 const _raycaster = new THREE.Raycaster();
+const _aiPositionsPool: THREE.Vector3[] = [];
+const _motionScratch = { turnRate: 0, strafeRatio: 0, hitFlinch: 0, recoil: 0 };
 
 function lerpAngle(current: number, target: number, lambda: number, dt: number): number {
   let diff = target - current;
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
   return current + diff * (1 - Math.exp(-lambda * dt));
+}
+
+function lerpAngleLinear(a: number, b: number, t: number): number {
+  let diff = b - a;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
+function fillActorMotion(
+  prevYaw: number,
+  nextYaw: number,
+  vx: number,
+  vz: number,
+  dt: number,
+  hitFlinch: number,
+  recoil: number
+) {
+  let dYaw = nextYaw - prevYaw;
+  while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+  while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+  _motionScratch.turnRate = dYaw / Math.max(0.008, dt);
+  const spd = Math.hypot(vx, vz);
+  if (spd > 0.35) {
+    const rightX = Math.cos(nextYaw);
+    const rightZ = -Math.sin(nextYaw);
+    _motionScratch.strafeRatio = THREE.MathUtils.clamp((vx * rightX + vz * rightZ) / spd, -1, 1);
+  } else {
+    _motionScratch.strafeRatio = 0;
+  }
+  _motionScratch.hitFlinch = hitFlinch;
+  _motionScratch.recoil = recoil;
+  return _motionScratch;
 }
 
 export interface OperationCompletionStats {
@@ -327,10 +370,23 @@ export interface OperationCompletionStats {
   choiceMade: { choiceId: string; optionId: string; label: string } | null;
 }
 
+interface RemoteSnapshotSample {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  stance: PlayerStance;
+  animMode: RemoteAnimMode;
+}
+
 interface RemotePlayerActor {
   id: string;
   callsign: string;
   team: TeamId;
+  isBot: boolean;
+  variantSeed: number;
   rig: SoldierRig;
   nameSprite: THREE.Sprite;
   pos: THREE.Vector3;
@@ -347,7 +403,9 @@ interface RemotePlayerActor {
   maxHp: number;
   phase: number;
   muzzleTimer: number;
+  hitFlinchTimer: number;
   loadoutKey: string;
+  snapshots: RemoteSnapshotSample[];
 }
 
 export interface EngineCallbacks {
@@ -368,9 +426,10 @@ export class FrontlineEngine {
   private audio: SpatialAudioEngine;
 
   private isSoftwareGl: boolean;
+  private isMobile: boolean;
+  private renderProfile: RenderProfile;
   private renderer!: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
-  private ssaoPass: SSAOPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
@@ -380,6 +439,8 @@ export class FrontlineEngine {
   private currentMapId: MapBiomeId = 'forest_frontier';
   private loadedEwKey = '';
   private collisions!: WorldCollisionData;
+  private occTargets: THREE.Object3D[] = [];
+  private occTargetOccluderLen = -1;
   private initialBoxMaxY: number[] = [];
   private initialCylinderRad: number[] = [];
   private navGrid!: NavGrid;
@@ -392,6 +453,13 @@ export class FrontlineEngine {
   private foliageRustleCooldown = 0;
   private evacFlarePos!: THREE.Vector3;
   private lodObjects: THREE.LOD[] = [];
+  private cullableChunks: CullableWorldChunk[] = [];
+  private readonly dustMaxCount = 320;
+  private readonly rainMaxCount = 1800;
+  private readonly snowMaxCount = 1600;
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchSprint = false;
 
   private skyDome!: {
     mesh: THREE.Mesh;
@@ -630,6 +698,7 @@ export class FrontlineEngine {
   private mpKillfeed: KillFeedEntry[] = [];
   private mpChatMessages: ChatMessagePayload[] = [];
   private mpSyncAccum = 0;
+  private mpServerClockOffsetMs: number | null = null;
   private remotePlayers = new Map<string, RemotePlayerActor>();
   private interactiveWorld!: InteractiveWorldManager;
 
@@ -643,6 +712,12 @@ export class FrontlineEngine {
     this.callbacks = callbacks;
     this.audio = new SpatialAudioEngine(this.settings);
     this.isSoftwareGl = this.detectSoftwareWebGL();
+    this.isMobile = detectMobileDevice();
+    this.renderProfile = resolveRenderProfile(
+      this.settings.graphicsQuality,
+      this.isSoftwareGl,
+      this.isMobile
+    );
 
     this.initThreeScene();
     this.bindInput();
@@ -666,20 +741,20 @@ export class FrontlineEngine {
   private initThreeScene(): void {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
+    const profile = this.renderProfile;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: profile.antialias,
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
+      Math.min(window.devicePixelRatio || 1, profile.dprCap)
     );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.shadowMap.enabled =
-      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = profile.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const canvas = this.renderer.domElement;
@@ -708,15 +783,11 @@ export class FrontlineEngine {
 
     this.keyLight = new THREE.DirectionalLight(0xffebd2, 1.9);
     this.keyLight.position.set(60, 85, 35);
-    this.keyLight.castShadow =
-      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
-    this.keyLight.shadow.mapSize.set(
-      this.settings.graphicsQuality === 'high' ? 2048 : 1024,
-      this.settings.graphicsQuality === 'high' ? 2048 : 1024
-    );
+    this.keyLight.castShadow = profile.shadowsEnabled;
+    this.keyLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     this.keyLight.shadow.camera.near = 10;
     this.keyLight.shadow.camera.far = 230;
-    const d = 64;
+    const d = profile.shadowFrustumHalf;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -762,15 +833,18 @@ export class FrontlineEngine {
     this.heliModel.root.visible = false;
     this.scene.add(this.heliModel.root);
 
-    const dustCount = 320;
-    const dustPos = new Float32Array(dustCount * 3);
-    for (let i = 0; i < dustCount; i++) {
+    const dustPos = new Float32Array(this.dustMaxCount * 3);
+    for (let i = 0; i < this.dustMaxCount; i++) {
       dustPos[i * 3] = (Math.random() - 0.5) * 40;
       dustPos[i * 3 + 1] = Math.random() * 8;
       dustPos[i * 3 + 2] = (Math.random() - 0.5) * 40;
     }
     const dustGeo = new THREE.BufferGeometry();
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    dustGeo.setDrawRange(
+      0,
+      Math.max(40, Math.min(this.dustMaxCount, Math.round(220 * profile.weatherParticleScale)))
+    );
     this.dustPoints = new THREE.Points(
       dustGeo,
       new THREE.PointsMaterial({
@@ -785,15 +859,18 @@ export class FrontlineEngine {
     );
     this.scene.add(this.dustPoints);
 
-    const rainCount = this.settings.graphicsQuality === 'low' ? 600 : 1500;
-    const rainPos = new Float32Array(rainCount * 3);
-    for (let i = 0; i < rainCount; i++) {
+    const rainPos = new Float32Array(this.rainMaxCount * 3);
+    for (let i = 0; i < this.rainMaxCount; i++) {
       rainPos[i * 3] = (Math.random() - 0.5) * 34;
       rainPos[i * 3 + 1] = Math.random() * 18;
       rainPos[i * 3 + 2] = (Math.random() - 0.5) * 34;
     }
     const rainGeo = new THREE.BufferGeometry();
     rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+    rainGeo.setDrawRange(
+      0,
+      Math.max(200, Math.min(this.rainMaxCount, Math.round(1350 * profile.weatherParticleScale)))
+    );
     this.rainPoints = new THREE.Points(
       rainGeo,
       new THREE.PointsMaterial({
@@ -808,15 +885,18 @@ export class FrontlineEngine {
     );
     this.scene.add(this.rainPoints);
 
-    const snowCount = this.settings.graphicsQuality === 'low' ? 650 : 1400;
-    const snowPos = new Float32Array(snowCount * 3);
-    for (let i = 0; i < snowCount; i++) {
+    const snowPos = new Float32Array(this.snowMaxCount * 3);
+    for (let i = 0; i < this.snowMaxCount; i++) {
       snowPos[i * 3] = (Math.random() - 0.5) * 36;
       snowPos[i * 3 + 1] = Math.random() * 18;
       snowPos[i * 3 + 2] = (Math.random() - 0.5) * 36;
     }
     const snowGeo = new THREE.BufferGeometry();
     snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    snowGeo.setDrawRange(
+      0,
+      Math.max(200, Math.min(this.snowMaxCount, Math.round(1200 * profile.weatherParticleScale)))
+    );
     this.snowPoints = new THREE.Points(
       snowGeo,
       new THREE.PointsMaterial({
@@ -906,13 +986,22 @@ export class FrontlineEngine {
       },
       this.isSoftwareGl
     );
-    this.interactiveWorld.setShadowCastingAllowed(
-      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low'
-    );
+    this.interactiveWorld.setShadowCastingAllowed(this.renderProfile.shadowsEnabled);
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
+  }
+
+  private getOccTargets(): THREE.Object3D[] {
+    const occluderLen = this.collisions?.occluders.length ?? 0;
+    if (this.occTargetOccluderLen !== occluderLen) {
+      this.occTargets = this.terrainMesh
+        ? [this.terrainMesh, ...this.collisions.occluders]
+        : [...this.collisions.occluders];
+      this.occTargetOccluderLen = occluderLen;
+    }
+    return this.occTargets;
   }
 
   private loadMapGeometry(
@@ -935,8 +1024,13 @@ export class FrontlineEngine {
     this.loadedEwKey = (ewZonesOverride ?? []).map((z) => `${z.id}@${z.x},${z.z}`).join('|');
     setActiveMapId(mapId);
 
-    const terrainSegs = this.settings.graphicsQuality === 'low' ? 120 : 185;
-    this.terrainMesh = createTerrainMesh(this.textures, terrainSegs, mapId);
+    const profile = this.renderProfile;
+    this.terrainMesh = createTerrainMesh(
+      this.textures,
+      profile.terrainSegments,
+      mapId,
+      profile.terrainDetailTier
+    );
     this.scene.add(this.terrainMesh);
 
     const env = buildMapEnvironment(
@@ -945,10 +1039,13 @@ export class FrontlineEngine {
       this.textures,
       this.settings.graphicsQuality,
       this.isSoftwareGl,
-      ewZonesOverride
+      ewZonesOverride,
+      profile
     );
     this.worldGroup = env.worldGroup;
     this.collisions = env.collisions;
+    this.occTargetOccluderLen = -1;
+    this.getOccTargets();
     this.initialBoxMaxY = this.collisions.boxes.map((b) => b.maxY);
     this.initialCylinderRad = this.collisions.cylinders.map((c) => c.radius);
     if (this.navGrid) {
@@ -961,41 +1058,32 @@ export class FrontlineEngine {
     this.evacFlarePos = env.evacFlarePos;
     this.wreckPositions = env.wreckPositions;
     this.lodObjects = env.lodObjects;
+    this.cullableChunks = env.cullableChunks;
   }
 
   private configurePostProcessing(width: number, height: number): void {
     if (this.composer) {
       this.composer.dispose();
       this.composer = null;
-      this.ssaoPass = null;
       this.bloomPass = null;
     }
 
-    if (this.isSoftwareGl || this.settings.graphicsQuality === 'low') {
+    if (!this.renderProfile.useBloom) {
       return;
     }
 
     const composer = new EffectComposer(this.renderer);
-    composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.renderProfile.dprCap));
     composer.setSize(width, height);
 
     const renderPass = new RenderPass(this.scene, this.camera);
     composer.addPass(renderPass);
 
-    if (this.settings.graphicsQuality === 'high') {
-      const ssaoPass = new SSAOPass(this.scene, this.camera, width, height);
-      ssaoPass.kernelRadius = 6.5;
-      ssaoPass.minDistance = 0.0025;
-      ssaoPass.maxDistance = 0.15;
-      composer.addPass(ssaoPass);
-      this.ssaoPass = ssaoPass;
-    }
-
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.42,
+      this.renderProfile.quality === 'ultra' ? 0.44 : 0.36,
       0.55,
-      0.74
+      0.76
     );
     composer.addPass(bloomPass);
     this.bloomPass = bloomPass;
@@ -1218,9 +1306,6 @@ export class FrontlineEngine {
       this.activateStage(0);
     } else {
       this.spawnVehiclesForMap();
-      if (this.mpRoom?.mode === 'coop_defense' || this.mpRoom?.mode === 'coop_patrol') {
-        this.setupGameModeEntities();
-      }
     }
 
     this.interactiveWorld.initForMap(
@@ -1274,6 +1359,7 @@ export class FrontlineEngine {
     this.mpKillfeed = [];
     this.mpChatMessages = [];
     this.mpSyncAccum = 0;
+    this.mpServerClockOffsetMs = null;
 
     const mapMeta = MAPS_CATALOG.find((m) => m.id === room.mapId) ?? MAPS_CATALOG[0];
     const mappedMode: GameModeId =
@@ -1325,7 +1411,13 @@ export class FrontlineEngine {
         this.mpTeamScores = snap.teamScores;
         this.mpTimeRemaining = snap.matchTimeRemaining;
         this.mpCapturePoints = snap.capturePoints;
-        this.syncRemotePlayersFromSnapshot(snap.players);
+        const measuredOffset = snap.t - performance.now();
+        if (this.mpServerClockOffsetMs === null) {
+          this.mpServerClockOffsetMs = measuredOffset;
+        } else {
+          this.mpServerClockOffsetMs += (measuredOffset - this.mpServerClockOffsetMs) * 0.14;
+        }
+        this.syncRemotePlayersFromSnapshot(snap.players, snap.t);
       },
       onPlayerFired: (ev) => {
         if (ev.playerId === this.mpPlayerId) return;
@@ -1333,10 +1425,7 @@ export class FrontlineEngine {
         const origin = new THREE.Vector3(ev.ox, ev.oy, ev.oz);
         const dir = new THREE.Vector3(ev.dx, ev.dy, ev.dz).normalize();
         const isFriendly =
-          this.mpRoom?.mode !== 'ffa' &&
-          (this.mpRoom?.mode === 'coop_defense' ||
-            this.mpRoom?.mode === 'coop_patrol' ||
-            rp?.team === this.mpTeam);
+          this.mpRoom?.mode !== 'ffa' && rp?.team === this.mpTeam;
         this.spawnTracer(origin, dir, 155, isFriendly, 0);
         this.audio.playGunshot(ev.weaponId, origin, 0.96);
         if (rp) {
@@ -1354,6 +1443,12 @@ export class FrontlineEngine {
             ev.sourceZ - this.playerPos.z
           );
           this.damageDirectionAngle = worldAngle + this.playerYaw;
+        } else {
+          const rp = this.remotePlayers.get(ev.targetId);
+          if (rp) {
+            rp.hp = Math.max(0, ev.hp);
+            rp.hitFlinchTimer = 0.24;
+          }
         }
       },
       onPlayerKilled: (ev) => {
@@ -1414,8 +1509,24 @@ export class FrontlineEngine {
           if (rp) {
             rp.alive = true;
             rp.hp = ev.hp;
-            rp.pos.set(ev.x, walkableHeightAt(ev.x, ev.z, 50, this.collisions).y, ev.z);
+            const gy = walkableHeightAt(ev.x, ev.z, 50, this.collisions).y;
+            rp.pos.set(ev.x, gy, ev.z);
             rp.targetPos.copy(rp.pos);
+            rp.snapshots.length = 0;
+            const tNow =
+              this.mpServerClockOffsetMs !== null
+                ? performance.now() + this.mpServerClockOffsetMs
+                : Date.now();
+            rp.snapshots.push({
+              t: tNow,
+              x: rp.pos.x,
+              y: rp.pos.y,
+              z: rp.pos.z,
+              yaw: ev.yaw + Math.PI,
+              pitch: 0,
+              stance: 'stand',
+              animMode: 'idle',
+            });
           }
         }
       },
@@ -1539,17 +1650,17 @@ export class FrontlineEngine {
     return sprite;
   }
 
-  private syncRemotePlayersFromSnapshot(list: RemotePlayerTransform[]): void {
+  private syncRemotePlayersFromSnapshot(list: RemotePlayerTransform[], snapTime: number): void {
     const seen = new Set<string>();
-    const isCoop = this.mpRoom?.mode === 'coop_defense' || this.mpRoom?.mode === 'coop_patrol';
     const isFfa = this.mpRoom?.mode === 'ffa';
 
     for (const p of list) {
       if (p.id === this.mpPlayerId) continue;
       seen.add(p.id);
-      const isAlly = isCoop || (!isFfa && p.team === this.mpTeam);
+      const isAlly = isFfa ? false : p.team === this.mpTeam;
       const charKey = p.loadout.character ? characterFingerprint(p.loadout.character) : '';
-      const loadoutKey = `${p.loadout.uniform}:${p.loadout.helmet}:${p.loadout.vest}:${p.loadout.primary}:${p.loadout.optic}:${charKey}:${isAlly}`;
+      const seed = p.variantSeed ?? 0;
+      const loadoutKey = `${p.loadout.uniform}:${p.loadout.helmet}:${p.loadout.vest}:${p.loadout.primary}:${p.loadout.optic}:${charKey}:${isAlly}:${seed}`;
       let actor = this.remotePlayers.get(p.id);
       if (!actor || actor.loadoutKey !== loadoutKey) {
         if (actor) {
@@ -1561,15 +1672,24 @@ export class FrontlineEngine {
         }
         const uniformSpec = UNIFORMS[p.loadout.uniform] ?? UNIFORMS.woodland;
         const accent = isAlly ? 0x58984c : 0x99352f;
-        const rig = createSoldierRig(isAlly, uniformSpec.shirtColor, accent, this.textures, 'assault', {
+        const roleId: SoldierRoleId =
+          p.loadout.primary === 'svd'
+            ? 'marksman'
+            : p.isBot
+            ? 'patrol'
+            : 'assault';
+        const rig = createSoldierRig(isAlly, uniformSpec.shirtColor, accent, this.textures, roleId, {
           helmet: p.loadout.helmet,
           vest: p.loadout.vest,
           backpack: p.loadout.backpack,
           weapon: p.loadout.primary,
           optic: p.loadout.optic,
           character: p.loadout.character,
+          mapId: this.mission.mapId,
+          variantSeed: seed,
         });
-        const nameSprite = this.createCallsignSprite(p.callsign, isAlly);
+        const label = p.isBot ? `${p.callsign} [ИИ]` : p.callsign;
+        const nameSprite = this.createCallsignSprite(label, isAlly);
         rig.root.position.set(p.x, p.y, p.z);
         nameSprite.position.set(p.x, p.y + 2.15, p.z);
         this.scene.add(rig.root);
@@ -1578,12 +1698,14 @@ export class FrontlineEngine {
           id: p.id,
           callsign: p.callsign,
           team: p.team,
+          isBot: Boolean(p.isBot),
+          variantSeed: seed,
           rig,
           nameSprite,
           pos: new THREE.Vector3(p.x, p.y, p.z),
           targetPos: new THREE.Vector3(p.x, p.y, p.z),
-          yaw: p.yaw,
-          targetYaw: p.yaw,
+          yaw: p.yaw + Math.PI,
+          targetYaw: p.yaw + Math.PI,
           pitch: p.pitch,
           targetPitch: p.pitch,
           stance: p.stance,
@@ -1594,13 +1716,39 @@ export class FrontlineEngine {
           maxHp: p.maxHp,
           phase: Math.random() * 6,
           muzzleTimer: 0,
+          hitFlinchTimer: 0,
           loadoutKey,
+          snapshots: [
+            {
+              t: snapTime,
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              yaw: p.yaw + Math.PI,
+              pitch: p.pitch,
+              stance: p.stance,
+              animMode: p.animMode,
+            },
+          ],
         };
         this.remotePlayers.set(p.id, actor);
+        continue;
+      }
+
+      const teleportDistSq =
+        (p.x - actor.targetPos.x) * (p.x - actor.targetPos.x) +
+        (p.z - actor.targetPos.z) * (p.z - actor.targetPos.z);
+      const respawnedFromDead = !actor.alive && p.alive;
+      if (teleportDistSq > 14 * 14 || respawnedFromDead) {
+        actor.snapshots.length = 0;
+        actor.pos.set(p.x, p.y, p.z);
+        actor.yaw = p.yaw + Math.PI;
+        actor.pitch = p.pitch;
       }
 
       actor.callsign = p.callsign;
       actor.team = p.team;
+      actor.isBot = Boolean(p.isBot);
       actor.targetPos.set(p.x, p.y, p.z);
       actor.targetYaw = p.yaw + Math.PI;
       actor.targetPitch = p.pitch;
@@ -1610,6 +1758,20 @@ export class FrontlineEngine {
       actor.alive = p.alive;
       actor.hp = p.hp;
       actor.maxHp = p.maxHp;
+
+      actor.snapshots.push({
+        t: snapTime,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        yaw: p.yaw + Math.PI,
+        pitch: p.pitch,
+        stance: p.stance,
+        animMode: p.animMode,
+      });
+      if (actor.snapshots.length > 16) {
+        actor.snapshots.shift();
+      }
     }
 
     for (const [id, rp] of this.remotePlayers.entries()) {
@@ -1625,30 +1787,106 @@ export class FrontlineEngine {
   }
 
   private updateRemotePlayers(dt: number): void {
+    const detailDistSq = this.renderProfile.charLodDetailDist * this.renderProfile.charLodDetailDist;
+    const shadowDistSq = this.renderProfile.charLodShadowDist * this.renderProfile.charLodShadowDist;
+    const interpDelayMs = 95;
+    const renderServerTime =
+      this.mpServerClockOffsetMs !== null
+        ? performance.now() + this.mpServerClockOffsetMs - interpDelayMs
+        : null;
+
     this.remotePlayers.forEach((rp) => {
       if (rp.muzzleTimer > 0) {
         rp.muzzleTimer -= dt;
         if (rp.muzzleTimer <= 0) rp.rig.muzzleFlash.visible = false;
       }
+      if (rp.hitFlinchTimer > 0) {
+        rp.hitFlinchTimer = Math.max(0, rp.hitFlinchTimer - dt);
+      }
 
       const prevX = rp.pos.x;
       const prevZ = rp.pos.z;
-      rp.pos.lerp(rp.targetPos, Math.min(1, dt * 16));
-      rp.yaw = lerpAngle(rp.yaw, rp.targetYaw, 16, dt);
-      rp.pitch = THREE.MathUtils.damp(rp.pitch, rp.targetPitch, 14, dt);
+      const prevYaw = rp.yaw;
+
+      let goalX = rp.targetPos.x;
+      let goalY = rp.targetPos.y;
+      let goalZ = rp.targetPos.z;
+      let goalYaw = rp.targetYaw;
+      let goalPitch = rp.targetPitch;
+      let sampledAnim = rp.animMode;
+      let sampledStance = rp.stance;
+
+      const buf = rp.snapshots;
+      if (renderServerTime !== null && buf.length >= 2 && rp.alive) {
+        // Prune samples older than 1200ms while keeping at least 2 samples
+        while (buf.length > 2 && buf[1].t <= renderServerTime) {
+          buf.shift();
+        }
+        const s0 = buf[0];
+        const s1 = buf[1];
+        if (renderServerTime >= s0.t && renderServerTime <= s1.t) {
+          const span = Math.max(1, s1.t - s0.t);
+          const alpha = THREE.MathUtils.clamp((renderServerTime - s0.t) / span, 0, 1);
+          goalX = s0.x + (s1.x - s0.x) * alpha;
+          goalY = s0.y + (s1.y - s0.y) * alpha;
+          goalZ = s0.z + (s1.z - s0.z) * alpha;
+          goalYaw = lerpAngleLinear(s0.yaw, s1.yaw, alpha);
+          goalPitch = s0.pitch + (s1.pitch - s0.pitch) * alpha;
+          sampledAnim = alpha < 0.5 ? s0.animMode : s1.animMode;
+          sampledStance = alpha < 0.5 ? s0.stance : s1.stance;
+        } else if (renderServerTime > buf[buf.length - 1].t) {
+          // Bounded linear dead-reckoning for brief jitter (< 140ms)
+          const last = buf[buf.length - 1];
+          const prev = buf[buf.length - 2];
+          const spanSec = Math.max(0.02, (last.t - prev.t) / 1000);
+          const leadSec = Math.min(0.14, (renderServerTime - last.t) / 1000);
+          const estVx = THREE.MathUtils.clamp((last.x - prev.x) / spanSec, -12, 12);
+          const estVz = THREE.MathUtils.clamp((last.z - prev.z) / spanSec, -12, 12);
+          goalX = last.x + estVx * leadSec;
+          goalY = last.y;
+          goalZ = last.z + estVz * leadSec;
+          goalYaw = last.yaw;
+          goalPitch = last.pitch;
+          sampledAnim = last.animMode;
+          sampledStance = last.stance;
+        }
+      }
+
+      _v3.set(goalX, goalY, goalZ);
+      rp.pos.lerp(_v3, Math.min(1, dt * 24));
+      rp.yaw = lerpAngle(rp.yaw, goalYaw, 20, dt);
+      rp.pitch = THREE.MathUtils.damp(rp.pitch, goalPitch, 18, dt);
 
       rp.rig.root.position.copy(rp.pos);
       rp.rig.root.rotation.y = rp.yaw;
 
-      const moveDist = Math.hypot(rp.pos.x - prevX, rp.pos.z - prevZ) / Math.max(0.001, dt);
-      if (rp.animMode === 'run') rp.phase += dt * 11;
-      else if (rp.animMode === 'walk' || moveDist > 0.6) rp.phase += dt * 7;
+      const dSq = rp.pos.distanceToSquared(this.playerPos);
+      applySoldierRigLOD(rp.rig, dSq, detailDistSq, shadowDistSq);
 
-      const mode = !rp.alive ? 'downed' : rp.animMode;
-      animateSoldierRig(rp.rig, mode, rp.phase, rp.pitch, dt, 0);
+      const vx = (rp.pos.x - prevX) / Math.max(0.001, dt);
+      const vz = (rp.pos.z - prevZ) / Math.max(0.001, dt);
+      const moveDist = Math.hypot(vx, vz);
+      if (sampledAnim === 'run' || moveDist > 4.2) rp.phase += dt * 11;
+      else if (sampledAnim === 'walk' || moveDist > 0.45) rp.phase += dt * 7;
 
-      rp.nameSprite.visible = rp.alive && rp.pos.distanceTo(this.playerPos) < 42;
-      rp.nameSprite.position.set(rp.pos.x, rp.pos.y + (rp.stance === 'crouch' ? 1.72 : 2.15), rp.pos.z);
+      const mode = !rp.alive ? 'downed' : sampledAnim;
+      const motion = fillActorMotion(
+        prevYaw,
+        rp.yaw,
+        vx,
+        vz,
+        dt,
+        rp.hitFlinchTimer > 0 ? rp.hitFlinchTimer / 0.24 : 0,
+        rp.muzzleTimer > 0 ? 1 : 0
+      );
+      animateSoldierRig(rp.rig, mode, rp.phase, rp.pitch, dt, 0, motion);
+
+      rp.nameSprite.visible = rp.alive && dSq < 42 * 42;
+      rp.nameSprite.position.set(
+        rp.pos.x,
+        rp.pos.y + (sampledStance === 'crouch' ? 1.72 : 2.15),
+        rp.pos.z
+      );
     });
   }
 
@@ -1741,15 +1979,15 @@ export class FrontlineEngine {
       this.baseHemiIntensity = isNight ? 0.34 : 0.9;
       this.windUniforms.uWind.value = 0.65;
     } else if (w === 'mist') {
-      this.baseTopColor.setHex(isNight ? 0x0c131a : 0x3a4d57);
-      this.baseHorizonColor.setHex(isNight ? 0x18232c : 0x6d7c7e);
-      this.baseSunColor.setHex(isNight ? 0x8fa6bd : 0xffe1b8);
-      this.baseFogColor.setHex(isNight ? 0x162028 : 0x6d7c7e);
-      this.scene.fog = new THREE.FogExp2(this.baseFogColor.getHex(), 0.0105);
-      this.skyDome.uniforms.uCloudCover.value = 0.38;
-      this.keyLight.color.setHex(isNight ? 0x869fb8 : 0xffe1b8);
-      this.keyLight.intensity = isNight ? 0.36 : 1.92;
-      this.baseHemiIntensity = isNight ? 0.3 : 0.8;
+      this.baseTopColor.setHex(isNight ? 0x0c131a : 0x3a525e);
+      this.baseHorizonColor.setHex(isNight ? 0x18232c : 0x7a8a88);
+      this.baseSunColor.setHex(isNight ? 0x8fa6bd : 0xffe3ba);
+      this.baseFogColor.setHex(isNight ? 0x162028 : 0x768684);
+      this.scene.fog = new THREE.FogExp2(this.baseFogColor.getHex(), isNight ? 0.0095 : 0.0068);
+      this.skyDome.uniforms.uCloudCover.value = 0.34;
+      this.keyLight.color.setHex(isNight ? 0x869fb8 : 0xffe4bc);
+      this.keyLight.intensity = isNight ? 0.36 : 2.08;
+      this.baseHemiIntensity = isNight ? 0.3 : 0.78;
       this.windUniforms.uWind.value = 0.95;
     } else if (w === 'overcast') {
       this.baseTopColor.setHex(isNight ? 0x0b1014 : 0x414c52);
@@ -1834,20 +2072,25 @@ export class FrontlineEngine {
     _v1.set(Math.sin(azim), elev, -Math.cos(azim)).normalize();
     this.skyDome.uniforms.uSunDir.value.copy(_v1);
 
-    const warmTint = new THREE.Color(0xffb56b);
-    this.skyDome.uniforms.uHorizonColor.value.copy(this.baseHorizonColor).lerp(warmTint, warmth * 0.25);
-    this.skyDome.uniforms.uSunColor.value.copy(this.baseSunColor).lerp(warmTint, warmth * 0.35);
+    this.skyDome.uniforms.uHorizonColor.value.copy(this.baseHorizonColor).lerp(_warmTint, warmth * 0.25);
+    this.skyDome.uniforms.uSunColor.value.copy(this.baseSunColor).lerp(_warmTint, warmth * 0.35);
     if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.copy(this.baseFogColor).lerp(warmTint, warmth * 0.16);
+      this.scene.fog.color.copy(this.baseFogColor).lerp(_warmTint, warmth * 0.16);
     }
 
+    const frustumHalf = this.renderProfile.shadowFrustumHalf;
+    const shadowRes = Math.max(256, this.renderProfile.shadowMapSize);
+    const texelStep = (frustumHalf * 2) / shadowRes;
+    const snapX = Math.round(this.playerPos.x / texelStep) * texelStep;
+    const snapZ = Math.round(this.playerPos.z / texelStep) * texelStep;
+    const snapY = Math.round(this.playerPos.y * 2) * 0.5;
     const sunShadowY = Math.max(0.24, _v1.y) * 110;
     this.keyLight.position.set(
-      this.playerPos.x + _v1.x * 85,
-      this.playerPos.y + sunShadowY,
-      this.playerPos.z + _v1.z * 85
+      snapX + _v1.x * 85,
+      snapY + sunShadowY,
+      snapZ + _v1.z * 85
     );
-    this.keyLight.target.position.copy(this.playerPos);
+    this.keyLight.target.position.set(snapX, snapY, snapZ);
     this.keyLight.target.updateMatrixWorld();
 
     if (this.activeWeather === 'storm') {
@@ -1929,6 +2172,8 @@ export class FrontlineEngine {
         lastGoalX: sx,
         lastGoalZ: sz,
         scanYaw: 0,
+        reloadTimer: 0,
+        shotsFired: 0,
       });
     });
   }
@@ -2000,7 +2245,10 @@ export class FrontlineEngine {
   }
 
   private spawnSurvivorNpc(id: string, name: string, x: number, z: number): void {
-    const rig = createSoldierRig(true, 0x44503c, 0x736c4f, this.textures, 'sokol');
+    const rig = createSoldierRig(true, 0x44503c, 0x736c4f, this.textures, 'sokol', {
+      mapId: this.mission.mapId,
+      variantSeed: id.charCodeAt(0) * 193 + Math.round(Math.abs(x + z) * 17),
+    });
     const y = walkableHeightAt(x, z, 10, this.collisions).y;
     rig.root.position.set(x, y, z);
     animateSoldierRig(rig, 'crouch', 0, 0);
@@ -2092,7 +2340,10 @@ export class FrontlineEngine {
       const sx = centerX + (i - count * 0.5) * 3.5;
       const sz = centerZ + (i % 2) * 2.5;
       const sy = walkableHeightAt(sx, sz, 30, this.collisions).y;
-      const rig = createSoldierRig(true, 0x3b4933, 0x5d684a, this.textures, i % 2 === 0 ? 'molot' : 'voron');
+      const rig = createSoldierRig(true, 0x3b4933, 0x5d684a, this.textures, i % 2 === 0 ? 'molot' : 'voron', {
+        mapId: this.mission.mapId,
+        variantSeed: i * 5011 + Math.round(Math.abs(centerX * 13 + centerZ * 7)),
+      });
       rig.root.position.set(sx, sy, sz);
       this.scene.add(rig.root);
       this.allyPatrols.push({
@@ -2390,10 +2641,7 @@ export class FrontlineEngine {
         hitPos = hits[0].point.clone();
       }
     }
-    const wallTargets: THREE.Object3D[] = this.terrainMesh
-      ? [this.terrainMesh, ...this.collisions.occluders]
-      : [...this.collisions.occluders];
-    const wallHits = _raycaster.intersectObjects(wallTargets, false);
+    const wallHits = _raycaster.intersectObjects(this.getOccTargets(), false);
     if (wallHits.length > 0 && wallHits[0].distance < bestD) {
       hitPos = wallHits[0].point.clone();
     }
@@ -2435,7 +2683,11 @@ export class FrontlineEngine {
           : i % 2 === 0
           ? 'assault'
           : 'patrol';
-      const rig = createSoldierRig(false, 0x4a4035, 0x5b3a34, this.textures, archetype);
+      const variantSeed = Math.floor(Math.random() * 1000000) + i * 7919 + Math.round(Math.abs(ex + ez) * 11);
+      const rig = createSoldierRig(false, 0x4a4035, 0x5b3a34, this.textures, archetype, {
+        mapId: this.mission.mapId,
+        variantSeed,
+      });
       rig.root.position.set(ex, ey, ez);
       this.scene.add(rig.root);
 
@@ -2454,10 +2706,13 @@ export class FrontlineEngine {
         spottedTimer: 0,
         fireCooldown: 0.7 + Math.random() * 1.1,
         burstLeft: 0,
+        burstsFired: 0,
+        reloadTimer: 0,
         muzzleTimer: 0,
         flinchTimer: 0,
         coverTimer: 0,
         coverSpot: null,
+        flankSide: i % 3 === 0 ? -1 : i % 3 === 1 ? 1 : 0,
         phase: Math.random() * 6,
         patrolAnchor: new THREE.Vector3(ex, ey, ez),
         patrolTarget: new THREE.Vector3(
@@ -2920,17 +3175,155 @@ export class FrontlineEngine {
     this.audio.updateSettings(this.settings);
     this.camera.fov = this.settings.fov;
     this.camera.updateProjectionMatrix();
-    this.renderer.shadowMap.enabled =
-      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
-    this.keyLight.castShadow =
-      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
-    this.interactiveWorld?.setShadowCastingAllowed(
-      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low'
-    );
+
     if (prevQual !== next.graphicsQuality) {
+      this.renderProfile = resolveRenderProfile(
+        next.graphicsQuality,
+        this.isSoftwareGl,
+        this.isMobile
+      );
+      const profile = this.renderProfile;
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.dprCap));
+      this.renderer.shadowMap.enabled = profile.shadowsEnabled;
+      this.keyLight.castShadow = profile.shadowsEnabled;
+      if (
+        this.keyLight.shadow.mapSize.x !== profile.shadowMapSize ||
+        this.keyLight.shadow.mapSize.y !== profile.shadowMapSize
+      ) {
+        this.keyLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
+        this.keyLight.shadow.map?.dispose();
+        this.keyLight.shadow.map = null;
+      }
+      const d = profile.shadowFrustumHalf;
+      this.keyLight.shadow.camera.left = -d;
+      this.keyLight.shadow.camera.right = d;
+      this.keyLight.shadow.camera.top = d;
+      this.keyLight.shadow.camera.bottom = -d;
+      this.keyLight.shadow.camera.updateProjectionMatrix();
+      this.interactiveWorld?.setShadowCastingAllowed(profile.shadowsEnabled);
+
+      const terrainDetailUniform = (
+        this.terrainMesh?.material as THREE.MeshStandardMaterial | undefined
+      )?.userData?.terrainDetailUniform as { value: number } | undefined;
+      if (terrainDetailUniform) {
+        terrainDetailUniform.value = profile.terrainDetailTier;
+      }
+
+      this.dustPoints.geometry.setDrawRange(
+        0,
+        Math.max(40, Math.min(this.dustMaxCount, Math.round(220 * profile.weatherParticleScale)))
+      );
+      this.rainPoints.geometry.setDrawRange(
+        0,
+        Math.max(200, Math.min(this.rainMaxCount, Math.round(1350 * profile.weatherParticleScale)))
+      );
+      this.snowPoints.geometry.setDrawRange(
+        0,
+        Math.max(200, Math.min(this.snowMaxCount, Math.round(1200 * profile.weatherParticleScale)))
+      );
+
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
       this.configurePostProcessing(w, h);
+    } else {
+      this.renderer.shadowMap.enabled = this.renderProfile.shadowsEnabled;
+      this.keyLight.castShadow = this.renderProfile.shadowsEnabled;
+      this.interactiveWorld?.setShadowCastingAllowed(this.renderProfile.shadowsEnabled);
+    }
+  }
+
+  public setTouchMoveInput(x: number, y: number, sprint = false): void {
+    this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.touchMoveY = THREE.MathUtils.clamp(y, -1, 1);
+    this.touchSprint = sprint;
+  }
+
+  public applyTouchLook(dx: number, dy: number): void {
+    if (this.paused || this.inputBlocked || this.missionEnded) return;
+    const sens = 0.0032 * this.settings.mouseSensitivity * (this.isAiming ? 0.55 : 1);
+    this.applyLookDelta(dx * sens, dy * sens);
+  }
+
+  public triggerTouchFire(pressed: boolean): void {
+    if (this.paused || this.inputBlocked || this.missionEnded) return;
+    this.audio.init();
+    this.mouseDownLeft = pressed;
+    if (pressed) {
+      if (this.cameraMode === 'fpv_drone') {
+        this.detonateFpvDrone();
+      } else if (this.cameraMode === 'recon_drone') {
+        this.pingFromReconDrone();
+      } else if (this.cameraMode === 'vehicle') {
+        this.fireVehicleAutocannon();
+      } else if (this.cameraMode === 'fps') {
+        this.tryFireWeapon();
+      }
+    }
+  }
+
+  public setTouchAim(aiming: boolean): void {
+    this.isAiming = aiming;
+  }
+
+  public triggerTouchReload(): void {
+    if (!this.paused && !this.inputBlocked && !this.missionEnded) this.startReload();
+  }
+
+  public triggerTouchJump(): void {
+    if (this.paused || this.inputBlocked || this.missionEnded) return;
+    if (this.cameraMode === 'fps' && this.onGround) {
+      if (this.stance !== 'stand') this.stance = 'stand';
+      else {
+        this.playerVel.y = 6.4;
+        this.onGround = false;
+      }
+    }
+  }
+
+  public switchWeaponSlot(slot: WeaponSlot): void {
+    if (this.paused || this.inputBlocked || this.missionEnded) return;
+    if (this.cameraMode === 'fps') {
+      this.switchWeapon(slot);
+    }
+  }
+
+  public triggerTouchAction(
+    action:
+      | 'interact_down'
+      | 'interact_up'
+      | 'crouch'
+      | 'medkit'
+      | 'grenade'
+      | 'cycle_weapon'
+      | 'recon_drone'
+      | 'fpv_drone'
+  ): void {
+    if (this.paused || this.inputBlocked || this.missionEnded) return;
+    this.audio.init();
+    if (action === 'interact_down') {
+      if (this.cameraMode === 'vehicle') {
+        this.exitVehicle();
+        this.keys.delete('KeyE');
+      } else {
+        this.keys.add('KeyE');
+      }
+    } else if (action === 'interact_up') {
+      this.keys.delete('KeyE');
+    } else if (action === 'crouch' && this.cameraMode === 'fps') {
+      this.stance = this.stance === 'crouch' ? 'stand' : 'crouch';
+    } else if (action === 'medkit') {
+      this.useMedkit();
+    } else if (action === 'grenade') {
+      this.throwGrenade();
+    } else if (action === 'cycle_weapon' && this.cameraMode === 'fps') {
+      const order: WeaponSlot[] = ['rifle', 'pistol', 'tablet', 'shovel', 'builder'];
+      const curIdx = order.indexOf(this.weaponSlot);
+      const nextSlot = order[(curIdx + 1) % order.length];
+      this.switchWeapon(nextSlot);
+    } else if (action === 'recon_drone' && this.cameraMode !== 'vehicle') {
+      this.toggleReconDrone();
+    } else if (action === 'fpv_drone' && this.cameraMode !== 'vehicle') {
+      this.launchFpvDrone();
     }
   }
 
@@ -3010,9 +3403,6 @@ export class FrontlineEngine {
     this.renderer.setSize(width, height);
     if (this.composer) {
       this.composer.setSize(width, height);
-    }
-    if (this.ssaoPass) {
-      this.ssaoPass.setSize(width, height);
     }
     if (this.bloomPass) {
       this.bloomPass.setSize(width, height);
@@ -3581,16 +3971,15 @@ export class FrontlineEngine {
       }
     }
 
-    // 2.5 Check remote multiplayer players
+    // 2.5 Check remote multiplayer players & server bots
     let bestRemote: RemotePlayerActor | null = null;
     let bestRemoteDist = Infinity;
     let remoteHeadshot = false;
     if (this.isMultiplayer) {
-      const isCoop = this.mpRoom?.mode === 'coop_defense' || this.mpRoom?.mode === 'coop_patrol';
       const isFfa = this.mpRoom?.mode === 'ffa';
       this.remotePlayers.forEach((rp) => {
         if (!rp.alive) return;
-        if (!isFfa && (isCoop || rp.team === this.mpTeam)) return;
+        if (!isFfa && rp.team === this.mpTeam) return;
         const hits = _raycaster.intersectObjects(rp.rig.hitMeshes, false);
         if (hits.length > 0 && hits[0].distance < bestRemoteDist) {
           bestRemoteDist = hits[0].distance;
@@ -3600,10 +3989,7 @@ export class FrontlineEngine {
       });
     }
 
-    const wallTargets: THREE.Object3D[] = this.terrainMesh
-      ? [this.terrainMesh, ...this.collisions.occluders]
-      : [...this.collisions.occluders];
-    const wallHits = _raycaster.intersectObjects(wallTargets, false);
+    const wallHits = _raycaster.intersectObjects(this.getOccTargets(), false);
     const nearestWallDist = wallHits.length > 0 ? wallHits[0].distance : Infinity;
 
     if (bestRemote && bestRemoteDist < nearestWallDist && bestRemoteDist < bestDist) {
@@ -3700,7 +4086,16 @@ export class FrontlineEngine {
     enemy.hp -= dmg;
     enemy.alerted = true;
     enemy.alertTimer = 18;
-    enemy.flinchTimer = 0.25;
+    enemy.flinchTimer = 0.28;
+
+    // Alert nearby enemy fireteam members within 18m when taking fire
+    for (let i = 0; i < this.enemies.length; i++) {
+      const peer = this.enemies[i];
+      if (!peer.dead && peer !== enemy && peer.pos.distanceToSquared(enemy.pos) < 324) {
+        peer.alerted = true;
+        peer.alertTimer = Math.max(peer.alertTimer, 14);
+      }
+    }
 
     this.vfxPools.spawnSmoke(
       enemy.pos.x,
@@ -3925,6 +4320,15 @@ export class FrontlineEngine {
     }
     this.skyDome.uniforms.uTime.value = this.elapsed;
     this.skyDome.mesh.position.copy(this.camera.position);
+
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
+    for (let i = 0; i < this.cullableChunks.length; i++) {
+      const ch = this.cullableChunks[i];
+      const dx = ch.cx - camX;
+      const dz = ch.cz - camZ;
+      ch.obj.visible = dx * dx + dz * dz <= ch.maxDist * ch.maxDist;
+    }
 
     this.updateWeatherParticles(dt);
     this.updateTimeOfDay(dt);
@@ -4177,10 +4581,7 @@ export class FrontlineEngine {
       }
     }
 
-    const runSingleplayerAI =
-      !this.isMultiplayer ||
-      this.mpRoom?.mode === 'coop_defense' ||
-      this.mpRoom?.mode === 'coop_patrol';
+    const runSingleplayerAI = !this.isMultiplayer;
     if (runSingleplayerAI) {
       this.updateSquadAI(dt);
       this.updateAllyPatrols(dt);
@@ -4316,8 +4717,11 @@ export class FrontlineEngine {
 
   private updateWeatherParticles(dt: number): void {
     const center = this.camera.position;
+    const pScale = this.renderProfile.weatherParticleScale;
     const dustAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < dustAttr.count; i++) {
+    const dustActive = Math.min(dustAttr.count, Math.max(40, Math.round(220 * pScale)));
+    this.dustPoints.geometry.setDrawRange(0, dustActive);
+    for (let i = 0; i < dustActive; i++) {
       let x = dustAttr.getX(i) + dt * 0.4;
       let y = dustAttr.getY(i) + Math.sin(this.elapsed + i) * dt * 0.15;
       let z = dustAttr.getZ(i);
@@ -4337,8 +4741,10 @@ export class FrontlineEngine {
     this.rainPoints.visible = showRain;
     if (showRain) {
       const rainAttr = this.rainPoints.geometry.attributes.position as THREE.BufferAttribute;
+      const rainActive = Math.min(rainAttr.count, Math.max(200, Math.round(1350 * pScale)));
+      this.rainPoints.geometry.setDrawRange(0, rainActive);
       const fallSpeed = this.activeWeather === 'storm' ? 24 : 18;
-      for (let i = 0; i < rainAttr.count; i++) {
+      for (let i = 0; i < rainActive; i++) {
         let x = rainAttr.getX(i) - dt * 2.5;
         let y = rainAttr.getY(i) - dt * fallSpeed;
         let z = rainAttr.getZ(i);
@@ -4356,7 +4762,9 @@ export class FrontlineEngine {
     this.snowPoints.visible = showSnow;
     if (showSnow) {
       const snowAttr = this.snowPoints.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < snowAttr.count; i++) {
+      const snowActive = Math.min(snowAttr.count, Math.max(200, Math.round(1200 * pScale)));
+      this.snowPoints.geometry.setDrawRange(0, snowActive);
+      for (let i = 0; i < snowActive; i++) {
         let x = snowAttr.getX(i) + Math.sin(this.elapsed * 0.9 + i * 0.37) * dt * 1.15 - dt * 0.6;
         let y = snowAttr.getY(i) - dt * (2.6 + (i % 5) * 0.25);
         let z = snowAttr.getZ(i) + Math.cos(this.elapsed * 0.7 + i * 0.51) * dt * 0.85;
@@ -4372,16 +4780,18 @@ export class FrontlineEngine {
   }
 
   private updatePlayerMovement(dt: number): void {
-    const moveFwd =
+    const keyFwd =
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-    const moveSide =
+    const keySide =
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+    const moveFwd = THREE.MathUtils.clamp(keyFwd + this.touchMoveY, -1, 1);
+    const moveSide = THREE.MathUtils.clamp(keySide + this.touchMoveX, -1, 1);
 
     const wantsSprint =
-      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
-      moveFwd > 0 &&
+      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint) &&
+      moveFwd > 0.25 &&
       !this.isAiming &&
       this.stance === 'stand' &&
       this.stamina > 5;
@@ -4798,6 +5208,25 @@ export class FrontlineEngine {
     }
   }
 
+  private isProbeBlocked(px: number, pz: number, py: number): boolean {
+    if (!this.navGrid.isWorldWalkable(px, pz)) return true;
+    for (let i = 0; i < this.collisions.cylinders.length; i++) {
+      const c = this.collisions.cylinders[i];
+      const dx = px - c.x;
+      const dz = pz - c.z;
+      const r = c.radius + 0.52;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
+    for (let i = 0; i < this.collisions.boxes.length; i++) {
+      const b = this.collisions.boxes[i];
+      if (b.maxY <= py + 0.35 || (b.minY ?? -10) >= py + 1.65) continue;
+      if (px >= b.minX - 0.45 && px <= b.maxX + 0.45 && pz >= b.minZ - 0.45 && pz <= b.maxZ + 0.45) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private steerViaNavPath(
     actorPos: THREE.Vector3,
     actorVel: THREE.Vector3,
@@ -4851,8 +5280,35 @@ export class FrontlineEngine {
     let desiredVz = 0;
     if (dist > 0.75) {
       const spd = Math.min(maxSpeed, Math.max(1.8, directDist * 1.9));
-      desiredVx = (dx / dist) * spd;
-      desiredVz = (dz / dist) * spd;
+      let dirX = dx / dist;
+      let dirZ = dz / dist;
+
+      // Multi-whisker local obstacle feelers (center + left/right +/-35 deg & +/-68 deg)
+      const probeNear = 1.35;
+      const probeFar = 2.35;
+      const centerBlocked =
+        this.isProbeBlocked(actorPos.x + dirX * probeNear, actorPos.z + dirZ * probeNear, actorPos.y) ||
+        (dist > 2.5 && this.isProbeBlocked(actorPos.x + dirX * probeFar, actorPos.z + dirZ * probeFar, actorPos.y));
+
+      if (centerBlocked) {
+        const baseAng = Math.atan2(dirZ, dirX);
+        const testAngles = [0.58, -0.58, 1.15, -1.15, 1.65, -1.65];
+        const sideBias = actorIndex % 2 === 0 ? 1 : -1;
+        for (let k = 0; k < testAngles.length; k++) {
+          const a = baseAng + testAngles[k] * sideBias;
+          const tx = Math.cos(a);
+          const tz = Math.sin(a);
+          if (!this.isProbeBlocked(actorPos.x + tx * probeNear, actorPos.z + tz * probeNear, actorPos.y)) {
+            dirX = tx;
+            dirZ = tz;
+            break;
+          }
+        }
+        nextTimer = Math.min(nextTimer, 0.14);
+      }
+
+      desiredVx = dirX * spd;
+      desiredVz = dirZ * spd;
     }
 
     // Local separation steering so squadmates / enemies never stack or block each other
@@ -4862,19 +5318,32 @@ export class FrontlineEngine {
       const sx = actorPos.x - other.x;
       const sz = actorPos.z - other.z;
       const sdSq = sx * sx + sz * sz;
-      if (sdSq < 2.25 && sdSq > 0.001) {
+      if (sdSq < 2.89 && sdSq > 0.001) {
         const sd = Math.sqrt(sdSq);
-        const push = (1.5 - sd) * 2.6;
+        const push = (1.7 - sd) * 2.8;
         desiredVx += (sx / sd) * push;
         desiredVz += (sz / sd) * push;
       }
     }
 
+    const prevX = actorPos.x;
+    const prevZ = actorPos.z;
     actorVel.x = THREE.MathUtils.damp(actorVel.x, desiredVx, 8, dt);
     actorVel.z = THREE.MathUtils.damp(actorVel.z, desiredVz, 8, dt);
     actorPos.x += actorVel.x * dt;
     actorPos.z += actorVel.z * dt;
     resolveCharacterCollisions(actorPos, 0.45, this.collisions);
+
+    // Anti-stuck lateral nudge if blocked against corner/trunk
+    if (dist > 1.4 && Math.hypot(actorPos.x - prevX, actorPos.z - prevZ) < maxSpeed * dt * 0.14) {
+      const side = actorIndex % 2 === 0 ? 1 : -1;
+      const perpX = -(dz / Math.max(0.1, dist)) * side;
+      const perpZ = (dx / Math.max(0.1, dist)) * side;
+      actorPos.x += perpX * maxSpeed * dt * 0.65;
+      actorPos.z += perpZ * maxSpeed * dt * 0.65;
+      resolveCharacterCollisions(actorPos, 0.45, this.collisions);
+      nextTimer = Math.min(nextTimer, 0.08);
+    }
 
     return {
       path: nextPath,
@@ -4886,9 +5355,19 @@ export class FrontlineEngine {
   }
 
   private updateSquadAI(dt: number): void {
-    const liveEnemies = this.enemies.filter((e) => !e.dead);
-    const downedAlly = this.squad.find((s) => s.state === 'DOWNED');
-    const allyPositions = this.squad.map((s) => s.pos);
+    const liveEnemies: EnemyActor[] = [];
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (!this.enemies[i].dead) liveEnemies.push(this.enemies[i]);
+    }
+    let downedAlly: SquadActor | undefined;
+    _aiPositionsPool.length = 0;
+    for (let i = 0; i < this.squad.length; i++) {
+      const s = this.squad[i];
+      if (!downedAlly && s.state === 'DOWNED') downedAlly = s;
+      _aiPositionsPool.push(s.pos);
+    }
+    const detailDistSq = this.renderProfile.charLodDetailDist * this.renderProfile.charLodDetailDist;
+    const shadowDistSq = this.renderProfile.charLodShadowDist * this.renderProfile.charLodShadowDist;
 
     const curZone = getZoneNameAt(this.playerPos.x, this.playerPos.z, this.mission.mapId);
     if (curZone !== this.lastZoneReported) {
@@ -4898,7 +5377,10 @@ export class FrontlineEngine {
       }
     }
 
-    this.squad.forEach((ally, idx) => {
+    for (let idx = 0; idx < this.squad.length; idx++) {
+      const ally = this.squad[idx];
+      applySoldierRigLOD(ally.rig, ally.pos.distanceToSquared(this.playerPos), detailDistSq, shadowDistSq);
+
       if (ally.muzzleTimer > 0) {
         ally.muzzleTimer -= dt;
         if (ally.muzzleTimer <= 0) ally.rig.muzzleFlash.visible = false;
@@ -4913,10 +5395,11 @@ export class FrontlineEngine {
           ally.hp = 85;
           this.pushRadio(ally.callsign, ally.role, 'Вернулся в строй, продолжаю бой!');
         }
-        return;
+        continue;
       }
 
       if (ally.fireCooldown > 0) ally.fireCooldown -= dt;
+      if (ally.reloadTimer > 0) ally.reloadTimer -= dt;
 
       // Medic runs via A* pathfinding to revive downed ally, or heals wounded player
       if (ally.classId === 'medic' && downedAlly && downedAlly.id !== ally.id) {
@@ -4934,29 +5417,41 @@ export class FrontlineEngine {
             6.2 + ally.speedBonus * 0.6,
             dt,
             idx,
-            allyPositions
+            _aiPositionsPool
           );
           ally.path = navRes.path;
           ally.pathIndex = navRes.pathIndex;
           ally.repathTimer = navRes.repathTimer;
           ally.pos.y = walkableHeightAt(ally.pos.x, ally.pos.z, ally.pos.y, this.collisions).y;
           ally.rig.root.position.copy(ally.pos);
+          const prevYaw = ally.yaw;
           ally.yaw = lerpAngle(ally.yaw, Math.atan2(ally.vel.x, ally.vel.z), 10, dt);
           ally.rig.root.rotation.y = ally.yaw;
           ally.phase += dt * 11;
-          animateSoldierRig(ally.rig, 'run', ally.phase, 0, dt, 0);
-          return;
+          const motion = fillActorMotion(prevYaw, ally.yaw, ally.vel.x, ally.vel.z, dt, 0, 0);
+          animateSoldierRig(ally.rig, 'run', ally.phase, 0, dt, 0, motion);
+          continue;
         } else {
+          const prevYaw = ally.yaw;
+          ally.yaw = lerpAngle(
+            ally.yaw,
+            Math.atan2(downedAlly.pos.x - ally.pos.x, downedAlly.pos.z - ally.pos.z),
+            10,
+            dt
+          );
+          ally.rig.root.rotation.y = ally.yaw;
+          ally.phase += dt * 4.5;
           downedAlly.downedTimer = Math.max(0, downedAlly.downedTimer - dt * 2.6);
-          animateSoldierRig(ally.rig, 'crouch', 0, 0, dt, 0);
-          return;
+          const motion = fillActorMotion(prevYaw, ally.yaw, 0, 0, dt, 0, 0);
+          animateSoldierRig(ally.rig, 'interact', ally.phase, 0, dt, 0, motion);
+          continue;
         }
       }
       if (
         ally.classId === 'medic' &&
         this.dokHealCooldown <= 0 &&
         this.hp < 50 &&
-        ally.pos.distanceTo(this.playerPos) < 6.0
+        ally.pos.distanceToSquared(this.playerPos) < 36.0
       ) {
         this.hp = Math.min(this.maxHp, this.hp + 32);
         this.dokHealCooldown = 17;
@@ -5092,7 +5587,7 @@ export class FrontlineEngine {
           maxSpeed,
           dt,
           idx,
-          allyPositions
+          _aiPositionsPool
         );
         ally.path = navRes.path;
         ally.pathIndex = navRes.pathIndex;
@@ -5110,24 +5605,21 @@ export class FrontlineEngine {
       if (nearestEnemy) {
         targetYaw = Math.atan2(nearestEnemy.pos.x - ally.pos.x, nearestEnemy.pos.z - ally.pos.z);
         ally.scanYaw = 0;
-        if (ally.fireCooldown <= 0 && nearestDist < (ally.classId === 'sniper' ? 76 : 58)) {
+        if (ally.reloadTimer <= 0 && ally.fireCooldown <= 0 && nearestDist < (ally.classId === 'sniper' ? 76 : 58)) {
           ally.fireCooldown =
             ally.classId === 'heavy' || ally.classId === 'assault'
               ? 0.26 + Math.random() * 0.24
               : ally.classId === 'sniper'
               ? 0.72 + Math.random() * 0.35
               : 0.44 + Math.random() * 0.4;
-          _v1.copy(ally.pos).add(new THREE.Vector3(0, 1.35, 0));
-          _v2.copy(nearestEnemy.pos).add(new THREE.Vector3(0, 1.15, 0)).sub(_v1);
+          _v1.set(ally.pos.x, ally.pos.y + 1.35, ally.pos.z);
+          _v2.set(nearestEnemy.pos.x - _v1.x, nearestEnemy.pos.y + 1.15 - _v1.y, nearestEnemy.pos.z - _v1.z);
           const rayLen = _v2.length();
           _v2.normalize();
 
           _raycaster.set(_v1, _v2);
           _raycaster.far = rayLen;
-          const occTargets: THREE.Object3D[] = this.terrainMesh
-            ? [this.terrainMesh, ...this.collisions.occluders]
-            : [...this.collisions.occluders];
-          const occ = _raycaster.intersectObjects(occTargets, false);
+          const occ = _raycaster.intersectObjects(this.getOccTargets(), false);
           if (occ.length === 0) {
             _v2.x += (Math.random() - 0.5) * 0.065;
             _v2.y += (Math.random() - 0.5) * 0.04;
@@ -5143,11 +5635,16 @@ export class FrontlineEngine {
             this.spawnTracer(_v1, _v2, 120, true, dmg);
             ally.rig.muzzleFlash.visible = true;
             ally.muzzleTimer = 0.05;
+            ally.shotsFired++;
+            if (ally.shotsFired >= (ally.classId === 'heavy' ? 12 : 7)) {
+              ally.shotsFired = 0;
+              ally.reloadTimer = 1.45;
+            }
             this.audio.playGunshot(false, _v1, 1.05);
             const hitChance =
               (ally.classId === 'sniper' ? 0.56 : 0.42) + ally.accuracyBonus;
             if (Math.random() < hitChance) {
-              this.damageEnemy(nearestEnemy, dmg, false, _v2.clone(), false);
+              this.damageEnemy(nearestEnemy, dmg, false, _v2, false);
             }
           }
         }
@@ -5157,9 +5654,9 @@ export class FrontlineEngine {
         targetYaw = Math.atan2(ddx, ddz);
         aimPitch = -0.55;
         ally.scanYaw = 0;
-        if (ally.fireCooldown <= 0) {
+        if (ally.reloadTimer <= 0 && ally.fireCooldown <= 0) {
           ally.fireCooldown = 0.52 + Math.random() * 0.35;
-          _v1.copy(ally.pos).add(new THREE.Vector3(0, 1.45, 0));
+          _v1.set(ally.pos.x, ally.pos.y + 1.45, ally.pos.z);
           _v2.copy(nearestDrone.pos).sub(_v1).normalize();
           this.spawnTracer(_v1, _v2, 125, true, 15);
           ally.rig.muzzleFlash.visible = true;
@@ -5184,20 +5681,24 @@ export class FrontlineEngine {
         ally.scanYaw = Math.sin(this.elapsed * 0.75 + ally.phase) * 0.58;
       }
 
+      const prevYaw = ally.yaw;
       ally.yaw = lerpAngle(ally.yaw, targetYaw, 10, dt);
       ally.rig.root.rotation.y = ally.yaw;
       const moveSpeed = Math.hypot(ally.vel.x, ally.vel.z);
-      ally.phase += dt * (moveSpeed > 4.6 ? 11 : 7);
+      ally.phase += dt * (moveSpeed > 4.6 ? 11 : moveSpeed > 0.55 ? 7 : 2.6);
       const animMode =
         moveSpeed > 4.6
           ? 'run'
           : moveSpeed > 0.55
           ? 'walk'
+          : ally.reloadTimer > 0
+          ? 'reload'
           : ally.state === 'COMBAT' || ally.state === 'COVER'
           ? 'crouch'
           : 'idle';
-      animateSoldierRig(ally.rig, animMode, ally.phase, aimPitch, dt, ally.scanYaw);
-    });
+      const motion = fillActorMotion(prevYaw, ally.yaw, ally.vel.x, ally.vel.z, dt, 0, ally.muzzleTimer > 0 ? 1 : 0);
+      animateSoldierRig(ally.rig, animMode, ally.phase, aimPitch, dt, ally.scanYaw, motion);
+    }
   }
 
   private updateEnemyAI(dt: number): void {
@@ -5206,7 +5707,34 @@ export class FrontlineEngine {
     const diffDmgScale =
       this.settings.difficulty === 'recruit' ? 0.65 : this.settings.difficulty === 'veteran' ? 1.3 : 1.0;
 
-    const enemyPositions = this.enemies.map((e) => e.pos);
+    _aiPositionsPool.length = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      _aiPositionsPool.push(this.enemies[i].pos);
+    }
+
+    const detailDistSq = this.renderProfile.charLodDetailDist * this.renderProfile.charLodDetailDist;
+    const shadowDistSq = this.renderProfile.charLodShadowDist * this.renderProfile.charLodShadowDist;
+    const maxUpdateDistSq = this.renderProfile.maxActorUpdateDist * this.renderProfile.maxActorUpdateDist;
+    const losBucket = Math.floor(this.elapsed * 8) & 3;
+    const occTargets = this.getOccTargets();
+
+    const charStealth = this.activeLoadout.character
+      ? computeCharacterStats(this.activeLoadout.character).stealthPct / 100
+      : UNIFORMS[this.activeLoadout.uniform].stealthBonus;
+    const stealthFactor = 1 - Math.max(UNIFORMS[this.activeLoadout.uniform].stealthBonus, charStealth);
+    const detectRange =
+      (this.stance === 'prone' ? 28 : 54) *
+      stealthFactor *
+      (this.activeTimeOfDay === 'night' ? 0.84 : 1.0);
+
+    let droneSpottedPlayer = false;
+    for (let d = 0; d < this.enemyDrones.length; d++) {
+      const ed = this.enemyDrones[d];
+      if (!ed.dead && !ed.isFpv && ed.pos.distanceToSquared(this.playerPos) < 44 * 44) {
+        droneSpottedPlayer = true;
+        break;
+      }
+    }
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const en = this.enemies[i];
@@ -5233,36 +5761,42 @@ export class FrontlineEngine {
 
       if (en.spottedTimer > 0) en.spottedTimer = Math.max(0, en.spottedTimer - dt);
       if (en.fireCooldown > 0) en.fireCooldown -= dt;
+      if (en.reloadTimer > 0) en.reloadTimer -= dt;
 
-      const charStealth = this.activeLoadout.character
-        ? computeCharacterStats(this.activeLoadout.character).stealthPct / 100
-        : UNIFORMS[this.activeLoadout.uniform].stealthBonus;
-      const stealthFactor = 1 - Math.max(UNIFORMS[this.activeLoadout.uniform].stealthBonus, charStealth);
-      const detectRange =
-        (this.stance === 'prone' ? 28 : 54) *
-        stealthFactor *
-        (this.activeTimeOfDay === 'night' ? 0.84 : 1.0);
-      const distToPlayer = en.pos.distanceTo(this.playerPos);
-      if (distToPlayer < detectRange) {
-        _v1.copy(en.pos).add(new THREE.Vector3(0, 1.45, 0));
-        _v2.copy(this.playerPos).add(new THREE.Vector3(0, this.eyeHeight * 0.85, 0)).sub(_v1);
+      const distToPlayerSq = en.pos.distanceToSquared(this.playerPos);
+      applySoldierRigLOD(en.rig, distToPlayerSq, detailDistSq, shadowDistSq);
+
+      if (!en.alerted && distToPlayerSq > maxUpdateDistSq && this.gameMode !== 'defense') {
+        continue;
+      }
+
+      const distToPlayer = Math.sqrt(distToPlayerSq);
+      if (distToPlayer < detectRange && (distToPlayer < 26 || (i & 3) === losBucket)) {
+        _v1.set(en.pos.x, en.pos.y + 1.45, en.pos.z);
+        _v2.set(
+          this.playerPos.x - _v1.x,
+          this.playerPos.y + this.eyeHeight * 0.85 - _v1.y,
+          this.playerPos.z - _v1.z
+        );
         const l = _v2.length();
         _v2.normalize();
         _raycaster.set(_v1, _v2);
         _raycaster.far = l;
-        const occTargets: THREE.Object3D[] = this.terrainMesh
-          ? [this.terrainMesh, ...this.collisions.occluders]
-          : [...this.collisions.occluders];
         const occ = _raycaster.intersectObjects(occTargets, false);
         if (occ.length === 0) {
           en.alerted = true;
-          en.alertTimer = 15;
+          en.alertTimer = 16;
+          // Coordinate fireteam alertness when target is spotted
+          for (let p = 0; p < this.enemies.length; p++) {
+            const peer = this.enemies[p];
+            if (!peer.dead && peer !== en && peer.pos.distanceToSquared(en.pos) < 324) {
+              peer.alerted = true;
+              peer.alertTimer = Math.max(peer.alertTimer, 13);
+            }
+          }
         }
       }
 
-      const droneSpottedPlayer = this.enemyDrones.some(
-        (ed) => !ed.dead && !ed.isFpv && ed.pos.distanceTo(this.playerPos) < 44
-      );
       if (droneSpottedPlayer && distToPlayer < 72) {
         en.alerted = true;
         en.alertTimer = 10;
@@ -5349,15 +5883,28 @@ export class FrontlineEngine {
         targetYaw = Math.atan2(tdx, tdz);
         en.scanYaw = 0;
 
-        if (!en.coverSpot && en.hp < en.maxHp * 0.88) {
-          en.coverSpot = findTacticalCoverPoint(
+        if (!en.coverSpot && (en.hp < en.maxHp * 0.88 || en.reloadTimer > 0)) {
+          const candCover = findTacticalCoverPoint(
             en.pos,
             targetPos,
             this.collisions.covers,
             this.navGrid,
-            20,
-            (i % 3) - 1
+            22,
+            en.flankSide * 1.4
           );
+          if (candCover) {
+            let spotFree = true;
+            for (let p = 0; p < this.enemies.length; p++) {
+              const peer = this.enemies[p];
+              if (peer !== en && !peer.dead && peer.pos.distanceToSquared(en.pos) < 300) {
+                if (Math.hypot(peer.pos.x - candCover.x, peer.pos.z - candCover.z) < 2.1) {
+                  spotFree = false;
+                  break;
+                }
+              }
+            }
+            if (spotFree) en.coverSpot = candCover;
+          }
         }
 
         if (en.coverSpot) {
@@ -5365,54 +5912,61 @@ export class FrontlineEngine {
           if (cd > 1.4) {
             desiredDestX = en.coverSpot.x;
             desiredDestZ = en.coverSpot.z;
-            maxSpeed = 4.4;
+            maxSpeed = 4.6;
             wantsMove = true;
           } else {
             en.coverTimer += dt;
-            isCrouchingBehindCover = en.coverTimer % 3.2 < 1.3;
+            isCrouchingBehindCover = en.reloadTimer > 0 || en.coverTimer % 3.4 < 1.35;
           }
         } else {
           const preferredRange =
-            en.archetype === 'marksman' ? 42 : en.archetype === 'assault' ? 18 : 26;
+            en.archetype === 'marksman' ? 42 : en.archetype === 'assault' ? 16 : 25;
+          const fwdX = tdx / tdist;
+          const fwdZ = tdz / tdist;
           if (tdist > preferredRange + 4) {
-            const fwdX = tdx / tdist;
-            const fwdZ = tdz / tdist;
-            const flankSide = en.archetype === 'assault' ? Math.sin(this.elapsed * 0.5 + i) * 5.5 : 0;
-            desiredDestX = en.pos.x + fwdX * 8 - fwdZ * flankSide;
-            desiredDestZ = en.pos.z + fwdZ * 8 + fwdX * flankSide;
-            maxSpeed = en.archetype === 'assault' ? 4.5 : 3.3;
+            const flankOffset =
+              en.archetype === 'assault'
+                ? en.flankSide * 7.5 + Math.sin(this.elapsed * 0.45 + i) * 2.5
+                : en.flankSide * 3.8;
+            desiredDestX = en.pos.x + fwdX * 8 - fwdZ * flankOffset;
+            desiredDestZ = en.pos.z + fwdZ * 8 + fwdX * flankOffset;
+            maxSpeed = en.archetype === 'assault' ? 4.6 : 3.4;
             wantsMove = true;
-          } else if (tdist < preferredRange - 8 || (en.archetype === 'marksman' && tdist < 16)) {
-            desiredDestX = en.pos.x - (tdx / tdist) * 8;
-            desiredDestZ = en.pos.z - (tdz / tdist) * 8;
-            maxSpeed = 3.2;
+          } else if (tdist < preferredRange - 8 || (en.archetype === 'marksman' && tdist < 17)) {
+            desiredDestX = en.pos.x - fwdX * 8 - fwdZ * en.flankSide * 3.2;
+            desiredDestZ = en.pos.z - fwdZ * 8 + fwdX * en.flankSide * 3.2;
+            maxSpeed = 3.3;
             wantsMove = true;
           }
         }
 
-        if (!isCrouchingBehindCover && en.fireCooldown <= 0 && tdist < 68) {
+        if (en.reloadTimer <= 0 && !isCrouchingBehindCover && en.fireCooldown <= 0 && tdist < 68) {
           if (en.burstLeft <= 0) {
             en.burstLeft = en.archetype === 'marksman' ? 1 : 3;
+            en.burstsFired++;
           }
           en.burstLeft--;
+          if (en.burstLeft === 0 && en.burstsFired >= (en.archetype === 'marksman' ? 4 : 3)) {
+            en.burstsFired = 0;
+            en.reloadTimer = 1.65;
+          }
           en.fireCooldown =
             en.burstLeft > 0
               ? 0.14
               : (en.archetype === 'marksman' ? 1.85 : 1.05 + Math.random() * 0.7) * diffFireScale;
 
-          _v1.copy(en.pos).add(new THREE.Vector3(0, 1.38, 0));
-          _v2
-            .copy(targetPos)
-            .add(new THREE.Vector3(0, targetIsPlayer ? this.eyeHeight * 0.8 : 1.2, 0));
+          _v1.set(en.pos.x, en.pos.y + 1.38, en.pos.z);
+          _v2.set(
+            targetPos.x,
+            targetPos.y + (targetIsPlayer ? this.eyeHeight * 0.8 : 1.2),
+            targetPos.z
+          );
           _v3.copy(_v2).sub(_v1);
           const rayLen = _v3.length();
           _v3.normalize();
 
           _raycaster.set(_v1, _v3);
           _raycaster.far = rayLen;
-          const occTargets: THREE.Object3D[] = this.terrainMesh
-            ? [this.terrainMesh, ...this.collisions.occluders]
-            : [...this.collisions.occluders];
           const occHit = _raycaster.intersectObjects(occTargets, false);
           if (occHit.length === 0) {
             const spread = en.archetype === 'marksman' ? 0.04 : 0.095;
@@ -5470,7 +6024,7 @@ export class FrontlineEngine {
           maxSpeed,
           dt,
           i,
-          enemyPositions
+          _aiPositionsPool
         );
         en.path = navRes.path;
         en.pathIndex = navRes.pathIndex;
@@ -5482,24 +6036,39 @@ export class FrontlineEngine {
 
       en.pos.y = walkableHeightAt(en.pos.x, en.pos.z, en.pos.y, this.collisions).y;
       en.rig.root.position.copy(en.pos);
+      const prevYaw = en.yaw;
       en.yaw = lerpAngle(en.yaw, targetYaw, 9, dt);
       en.rig.root.rotation.y = en.yaw;
 
       const spd = Math.hypot(en.vel.x, en.vel.z);
-      en.phase += dt * (spd > 3.5 ? 10 : 6.5);
-      animateSoldierRig(
-        en.rig,
+      en.phase += dt * (spd > 3.5 ? 10 : spd > 0.4 ? 6.5 : 2.6);
+      const animMode =
         spd > 3.6
           ? 'run'
           : spd > 0.4
           ? 'walk'
+          : en.reloadTimer > 0
+          ? 'reload'
           : isCrouchingBehindCover || en.flinchTimer > 0
           ? 'crouch'
-          : 'idle',
+          : 'idle';
+      const motion = fillActorMotion(
+        prevYaw,
+        en.yaw,
+        en.vel.x,
+        en.vel.z,
+        dt,
+        en.flinchTimer > 0 ? 1 : 0,
+        en.muzzleTimer > 0 ? 1 : 0
+      );
+      animateSoldierRig(
+        en.rig,
+        animMode,
         en.phase,
         en.flinchTimer > 0 ? -0.35 : 0,
         dt,
-        en.scanYaw
+        en.scanYaw,
+        motion
       );
     }
   }
@@ -5788,8 +6357,17 @@ export class FrontlineEngine {
   }
 
   private updateAllyPatrols(dt: number): void {
-    const liveEnemies = this.enemies.filter((e) => !e.dead);
-    const allyPositions = this.allyPatrols.filter((a) => !a.dead).map((a) => a.pos);
+    const liveEnemies: EnemyActor[] = [];
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (!this.enemies[i].dead) liveEnemies.push(this.enemies[i]);
+    }
+    _aiPositionsPool.length = 0;
+    for (let i = 0; i < this.allyPatrols.length; i++) {
+      if (!this.allyPatrols[i].dead) _aiPositionsPool.push(this.allyPatrols[i].pos);
+    }
+    const detailDistSq = this.renderProfile.charLodDetailDist * this.renderProfile.charLodDetailDist;
+    const shadowDistSq = this.renderProfile.charLodShadowDist * this.renderProfile.charLodShadowDist;
+    const occTargets = this.getOccTargets();
 
     for (let i = this.allyPatrols.length - 1; i >= 0; i--) {
       const al = this.allyPatrols[i];
@@ -5809,6 +6387,8 @@ export class FrontlineEngine {
         }
         continue;
       }
+
+      applySoldierRigLOD(al.rig, al.pos.distanceToSquared(this.playerPos), detailDistSq, shadowDistSq);
 
       if (al.fireCooldown > 0) al.fireCooldown -= dt;
 
@@ -5843,7 +6423,7 @@ export class FrontlineEngine {
           4.4,
           dt,
           i,
-          allyPositions
+          _aiPositionsPool
         );
         al.path = navRes.path;
         al.pathIndex = navRes.pathIndex;
@@ -5861,22 +6441,19 @@ export class FrontlineEngine {
         targetYaw = Math.atan2(nearestEnemy.pos.x - al.pos.x, nearestEnemy.pos.z - al.pos.z);
         if (al.fireCooldown <= 0) {
           al.fireCooldown = 0.52 + Math.random() * 0.45;
-          _v1.copy(al.pos).add(new THREE.Vector3(0, 1.35, 0));
-          _v2.copy(nearestEnemy.pos).add(new THREE.Vector3(0, 1.15, 0)).sub(_v1);
+          _v1.set(al.pos.x, al.pos.y + 1.35, al.pos.z);
+          _v2.set(nearestEnemy.pos.x - _v1.x, nearestEnemy.pos.y + 1.15 - _v1.y, nearestEnemy.pos.z - _v1.z);
           const rayLen = _v2.length();
           _v2.normalize();
           _raycaster.set(_v1, _v2);
           _raycaster.far = rayLen;
-          const occTargets: THREE.Object3D[] = this.terrainMesh
-            ? [this.terrainMesh, ...this.collisions.occluders]
-            : [...this.collisions.occluders];
           if (_raycaster.intersectObjects(occTargets, false).length === 0) {
             this.spawnTracer(_v1, _v2, 118, true, 16);
             al.rig.muzzleFlash.visible = true;
             al.muzzleTimer = 0.05;
             this.audio.playGunshot(false, _v1, 1.0);
             if (Math.random() < 0.38) {
-              this.damageEnemy(nearestEnemy, 16, false, _v2.clone(), false);
+              this.damageEnemy(nearestEnemy, 16, false, _v2, false);
             }
           }
         }
@@ -5884,11 +6461,21 @@ export class FrontlineEngine {
         targetYaw = Math.atan2(al.vel.x, al.vel.z);
       }
 
+      const prevYaw = al.yaw;
       al.yaw = lerpAngle(al.yaw, targetYaw, 9, dt);
       al.rig.root.rotation.y = al.yaw;
       const spd = Math.hypot(al.vel.x, al.vel.z);
-      al.phase += dt * (spd > 3.6 ? 10 : 6.5);
-      animateSoldierRig(al.rig, spd > 3.6 ? 'run' : spd > 0.4 ? 'walk' : 'idle', al.phase, 0, dt, 0);
+      al.phase += dt * (spd > 3.6 ? 10 : spd > 0.4 ? 6.5 : 2.5);
+      const motion = fillActorMotion(prevYaw, al.yaw, al.vel.x, al.vel.z, dt, 0, al.muzzleTimer > 0 ? 1 : 0);
+      animateSoldierRig(
+        al.rig,
+        spd > 3.6 ? 'run' : spd > 0.4 ? 'walk' : 'idle',
+        al.phase,
+        0,
+        dt,
+        0,
+        motion
+      );
     }
   }
 
@@ -6666,12 +7253,11 @@ export class FrontlineEngine {
 
     const markers: MapMarker[] = [];
     if (this.isMultiplayer) {
-      const isCoop = this.mpRoom?.mode === 'coop_defense' || this.mpRoom?.mode === 'coop_patrol';
       const isFfa = this.mpRoom?.mode === 'ffa';
       this.remotePlayers.forEach((rp) => {
         if (!rp.alive) return;
-        const isAlly = isCoop || (!isFfa && rp.team === this.mpTeam);
-        if (isAlly || rp.pos.distanceTo(this.playerPos) < 28) {
+        const isAlly = isFfa ? false : rp.team === this.mpTeam;
+        if (isAlly || rp.pos.distanceTo(this.playerPos) < 36) {
           markers.push({
             id: rp.id,
             type: isAlly ? 'mp_ally' : 'mp_enemy',

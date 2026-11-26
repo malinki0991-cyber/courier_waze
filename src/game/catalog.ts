@@ -1084,9 +1084,13 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fov: 75,
   masterVolume: 0.75,
   sfxVolume: 0.85,
+  ambientVolume: 0.72,
+  uiVolume: 0.8,
   radioVolume: 0.9,
   musicVolume: 0.45,
   rainEnabled: true,
+  dynamicWeather: true,
+  dynamicTimeOfDay: true,
 };
 
 export function xpForLevel(level: number): number {
