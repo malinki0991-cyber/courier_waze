@@ -1,0 +1,6 @@
+{
+  "name": "FRONTLINE — Tactical Military FPS",
+  "description": "Realistic 3D first-person tactical military simulator with an open woodland-to-village map, AI squad command, dynamic enemies, reconnaissance & FPV drones, electronic warfare interference, and a 5-mission campaign.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

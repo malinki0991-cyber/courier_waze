@@ -1,0 +1,1137 @@
+import React, { useEffect, useRef } from 'react';
+import {
+  Battery,
+  Crosshair,
+  Flashlight,
+  HeartPulse,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Navigation,
+  Radio,
+  Send,
+  Shield,
+  ShieldAlert,
+  Skull,
+  Truck,
+  Users,
+  Wifi,
+} from 'lucide-react';
+import { HudSnapshot } from '../game/types';
+import { ChatMessagePayload } from '../shared/multiplayer';
+import { MinimapCanvas } from './MinimapCanvas';
+
+interface GameHUDProps {
+  hud: HudSnapshot;
+  onLockPointer: () => void;
+  onSelectChoice?: (choiceId: string, optionId: string, label: string) => void;
+  chatOpen?: boolean;
+  chatMessages?: ChatMessagePayload[];
+  voiceEnabled?: boolean;
+  voiceMuted?: boolean;
+  onCloseChat?: () => void;
+  onSendChat?: (text: string, channel: 'all' | 'team') => void;
+  onToggleVoice?: () => void;
+}
+
+const STANCE_LABELS = {
+  stand: 'СТОЯ',
+  crouch: 'ПРИСЕД',
+  prone: 'ЛЁЖА',
+};
+
+const STATE_LABELS: Record<string, string> = {
+  FOLLOW: 'Следует',
+  HOLD: 'Держит',
+  MOVE: 'Выдвиж.',
+  COMBAT: 'В бою',
+  COVER: 'Укрытие',
+  REVIVING: 'Лечит',
+  DOWNED: 'Ранен',
+};
+
+const DroneVideoNoiseOverlay: React.FC<{
+  interference: number;
+  signal: number;
+  isFpv: boolean;
+}> = ({ interference, signal, isFpv }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let animId = 0;
+    let roll = 0;
+
+    const draw = () => {
+      roll = (roll + 3) % canvas.height;
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      ctx.fillStyle = isFpv ? 'rgba(0, 0, 0, 0.14)' : 'rgba(10, 30, 18, 0.1)';
+      for (let y = 0; y < h; y += 3) {
+        ctx.fillRect(0, y, w, 1);
+      }
+
+      const staticIntensity = Math.max(0.05, interference);
+      const grainCount = Math.floor(staticIntensity * 480);
+      for (let i = 0; i < grainCount; i++) {
+        const gx = Math.random() * w;
+        const gy = Math.random() * h;
+        const gw = 4 + Math.random() * (interference > 0.45 ? 48 : 12);
+        const lum = Math.random() > 0.5 ? 255 : 20;
+        ctx.fillStyle = `rgba(${lum}, ${lum}, ${lum}, ${0.08 + staticIntensity * 0.34})`;
+        ctx.fillRect(gx, gy, gw, 1.5);
+      }
+
+      if (signal < 75) {
+        ctx.fillStyle = `rgba(220, 240, 220, ${Math.min(0.32, (1 - signal / 100) * 0.45)})`;
+        ctx.fillRect(0, roll, w, 14);
+        ctx.fillRect(0, (roll + h * 0.52) % h, w, 6);
+      }
+
+      animId = requestAnimationFrame(draw);
+    };
+
+    animId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(animId);
+  }, [interference, signal, isFpv]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={640}
+      height={360}
+      className="pointer-events-none absolute inset-0 h-full w-full"
+    />
+  );
+};
+
+export const GameHUD: React.FC<GameHUDProps> = ({
+  hud,
+  onLockPointer,
+  onSelectChoice,
+  chatOpen = false,
+  chatMessages = [],
+  voiceEnabled = false,
+  voiceMuted = true,
+  onCloseChat,
+  onSendChat,
+  onToggleVoice,
+}) => {
+  const [chatDraft, setChatDraft] = React.useState('');
+  const [chatChannel, setChatChannel] = React.useState<'all' | 'team'>('all');
+  const activeObj = hud.objectives.find((o) => !o.completed);
+  const spreadPx = Math.min(28, Math.max(4, Math.round(hud.crosshairSpread)));
+
+  const formatTime = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  const headingDeg = ((Math.round((-hud.playerYaw * 180) / Math.PI) % 360) + 360) % 360;
+  const objBearingDeg = activeObj
+    ? ((Math.round(
+        (Math.atan2(activeObj.targetX - hud.playerX, -(activeObj.targetZ - hud.playerZ)) * 180) /
+          Math.PI
+      ) %
+        360) +
+        360) %
+      360
+    : null;
+  const wpBearingDeg = hud.squadWaypoint
+    ? ((Math.round(
+        (Math.atan2(
+          hud.squadWaypoint.x - hud.playerX,
+          -(hud.squadWaypoint.z - hud.playerZ)
+        ) *
+          180) /
+          Math.PI
+      ) %
+        360) +
+        360) %
+      360
+    : null;
+
+  const angleDiff = (a: number, b: number) => {
+    let d = a - b;
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    return d;
+  };
+
+  const cardinalLabel = (deg: number): string | null => {
+    if (deg === 0) return 'С';
+    if (deg === 45) return 'СВ';
+    if (deg === 90) return 'В';
+    if (deg === 135) return 'ЮВ';
+    if (deg === 180) return 'Ю';
+    if (deg === 225) return 'ЮЗ';
+    if (deg === 270) return 'З';
+    if (deg === 315) return 'СЗ';
+    return null;
+  };
+
+  const compassTicks = Array.from({ length: 24 }, (_, idx) => idx * 15);
+  const signalBars = Math.ceil(hud.signalStrength / 20);
+  const aliveSquadCount = hud.squad.filter((s) => s.state !== 'DOWNED').length;
+  const isDroneCam = hud.cameraMode === 'recon_drone' || hud.cameraMode === 'fpv_drone';
+  const isThermalAiming =
+    hud.cameraMode === 'fps' && hud.isAiming && hud.opticName.toLowerCase().includes('тепло');
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden text-[#e6ebe4]">
+      {/* Night Vision Phosphor Overlay */}
+      {hud.nvgActive && hud.cameraMode === 'fps' && (
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(circle at center, rgba(64, 210, 110, 0.14) 35%, rgba(8, 36, 18, 0.72) 100%)',
+            mixBlendMode: 'screen',
+          }}
+        />
+      )}
+
+      {/* Thermal Optic Aim Overlay */}
+      {isThermalAiming && (
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(circle at center, rgba(40, 140, 210, 0.16) 28%, rgba(6, 12, 18, 0.84) 68%)',
+          }}
+        />
+      )}
+
+      {hud.damageFlashTimer > 0 && (
+        <div
+          className="absolute inset-0 transition-opacity duration-150"
+          style={{
+            opacity: Math.min(0.72, hud.damageFlashTimer * 1.85),
+            background:
+              'radial-gradient(circle at center, transparent 44%, rgba(165, 24, 20, 0.88) 100%)',
+          }}
+        />
+      )}
+
+      {hud.damageDirectionAngle !== null && hud.damageFlashTimer > 0 && (
+        <div
+          className="absolute left-1/2 top-1/2 h-48 w-48"
+          style={{
+            transform: `translate(-50%, -50%) rotate(${hud.damageDirectionAngle}rad)`,
+          }}
+        >
+          <div className="mx-auto h-3.5 w-14 bg-gradient-to-b from-red-500 to-red-500/20" />
+        </div>
+      )}
+
+      {hud.cameraMode === 'fps' && hud.ewInterference > 0.22 && (
+        <div
+          className="absolute inset-0 overflow-hidden"
+          style={{ opacity: Math.min(0.6, hud.ewInterference * 0.65) }}
+        >
+          <div
+            className="absolute inset-0"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(0deg, rgba(255,255,255,0.08) 0px, rgba(0,0,0,0.28) 2px, transparent 4px)',
+            }}
+          />
+          <div className="ew-scanline absolute inset-x-0 h-20 bg-gradient-to-b from-transparent via-amber-400/20 to-transparent" />
+        </div>
+      )}
+
+      {/* DRONE CAMERA OVERLAY */}
+      {isDroneCam && (
+        <div className="absolute inset-0 border-2 border-emerald-400/35">
+          <DroneVideoNoiseOverlay
+            interference={hud.ewInterference}
+            signal={hud.signalStrength}
+            isFpv={hud.cameraMode === 'fpv_drone'}
+          />
+
+          <div className="absolute inset-x-0 top-14 flex justify-center">
+            <div className="border border-emerald-400/45 bg-[#090e0b]/90 px-4 py-1.5 font-mono-tabular text-xs tracking-wider text-emerald-300">
+              {hud.cameraMode === 'recon_drone'
+                ? `БПЛА-РАЗВЕДКА · ВЫСОТА ${hud.droneAltitude}М · ДИСТ ${hud.droneDistance}М · ОПТИКА ${hud.droneZoom}X · СИГНАЛ ${hud.signalStrength}%`
+                : `FPV-БОРТ · ВЫСОТА ${hud.droneAltitude}М · ДИСТ ${hud.droneDistance}М · [ЛКМ / ПРОБЕЛ] ПОДРЫВ`}
+            </div>
+          </div>
+
+          {hud.cameraMode === 'recon_drone' && (
+            <div className="absolute inset-x-0 top-24 flex justify-center">
+              <div className="bg-[#090e0b]/82 px-3 py-1 font-mono-tabular text-[11px] text-[#cfd6cc]">
+                [WASD] Полёт · [Пробел / Ctrl] Высота · [ЛКМ] Метка отряду · [ПКМ] Зум · [Q] Возврат
+              </div>
+            </div>
+          )}
+
+          {hud.droneTargets.map((t) => (
+            <div
+              key={t.id}
+              className={`absolute -translate-x-1/2 -translate-y-1/2 border px-1.5 py-0.5 font-mono-tabular text-[10px] ${
+                t.kind === 'enemy'
+                  ? 'border-red-400/85 bg-red-950/45 text-red-200'
+                  : t.kind === 'drone'
+                  ? 'border-amber-400/85 bg-amber-950/45 text-amber-200'
+                  : t.kind === 'vehicle'
+                  ? 'border-sky-400/85 bg-sky-950/45 text-sky-200'
+                  : 'border-fuchsia-400/85 bg-fuchsia-950/45 text-fuchsia-200'
+              }`}
+              style={{
+                left: `${t.screenX * 100}%`,
+                top: `${t.screenY * 100}%`,
+              }}
+            >
+              {t.label} · {t.distance}м
+            </div>
+          ))}
+
+          <div className="absolute left-1/2 top-1/2 h-44 w-64 -translate-x-1/2 -translate-y-1/2 border border-emerald-400/30">
+            <div className="absolute -left-1 -top-1 h-4 w-4 border-l-2 border-t-2 border-emerald-300" />
+            <div className="absolute -right-1 -top-1 h-4 w-4 border-r-2 border-t-2 border-emerald-300" />
+            <div className="absolute -left-1 -bottom-1 h-4 w-4 border-b-2 border-l-2 border-emerald-300" />
+            <div className="absolute -right-1 -bottom-1 h-4 w-4 border-b-2 border-r-2 border-emerald-300" />
+            <div className="absolute left-1/2 top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 border border-emerald-300/75" />
+            <div className="absolute bottom-1.5 left-2 font-mono-tabular text-[10px] text-emerald-300/85">
+              BAT {(12.8 + (hud.droneBattery / 100) * 4.0).toFixed(1)}V
+            </div>
+            <div className="absolute bottom-1.5 right-2 font-mono-tabular text-[10px] text-emerald-300/85">
+              ALT {hud.droneAltitude}M
+            </div>
+          </div>
+
+          {hud.signalStrength < 35 && (
+            <div className="absolute left-1/2 top-[34%] -translate-x-1/2 border border-red-500 bg-[#3a0f0f]/92 px-5 py-2 font-mono-tabular text-sm font-bold tracking-wider text-red-200">
+              ВНИМАНИЕ: ПОДАВЛЕНИЕ РЭБ · СИГНАЛ {hud.signalStrength}%
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TOP CENTER: Sleek Tactical Compass Tape & Event Banner */}
+      <div className="absolute left-1/2 top-3 -translate-x-1/2 flex flex-col items-center">
+        <div
+          className="relative h-10 w-[400px] overflow-hidden border-b border-white/15"
+          style={{
+            background:
+              'linear-gradient(90deg, rgba(10,15,12,0) 0%, rgba(10,15,12,0.85) 18%, rgba(10,15,12,0.85) 82%, rgba(10,15,12,0) 100%)',
+          }}
+        >
+          <div className="absolute left-1/2 top-0 h-2.5 w-[2px] -translate-x-1/2 bg-[#d9a441]" />
+
+          {compassTicks.map((deg) => {
+            const diff = angleDiff(deg, headingDeg);
+            if (Math.abs(diff) > 76) return null;
+            const label = cardinalLabel(deg);
+            return (
+              <div
+                key={deg}
+                className="absolute top-1.5 -translate-x-1/2 flex flex-col items-center"
+                style={{ left: `${50 + (diff / 76) * 50}%` }}
+              >
+                <div className={label ? 'h-2 w-[1.5px] bg-[#d8e0d5]' : 'h-1.5 w-px bg-white/35'} />
+                {label ? (
+                  <span className="mt-0.5 font-mono-tabular text-[11px] font-bold text-[#e5ebe3]">
+                    {label}
+                  </span>
+                ) : (
+                  <span className="mt-0.5 font-mono-tabular text-[9px] text-[#8d9689]">{deg}</span>
+                )}
+              </div>
+            );
+          })}
+
+          {objBearingDeg !== null &&
+            (() => {
+              const diff = angleDiff(objBearingDeg, headingDeg);
+              if (Math.abs(diff) > 74) return null;
+              return (
+                <div
+                  className="absolute bottom-1 h-2.5 w-2.5 -translate-x-1/2 rotate-45 border border-[#0a0f0c] bg-[#f2c94c]"
+                  style={{ left: `${50 + (diff / 76) * 50}%` }}
+                />
+              );
+            })()}
+
+          {wpBearingDeg !== null &&
+            (() => {
+              const diff = angleDiff(wpBearingDeg, headingDeg);
+              if (Math.abs(diff) > 74) return null;
+              return (
+                <div
+                  className="absolute bottom-1 h-2 w-2 -translate-x-1/2 bg-[#6fcf97]"
+                  style={{ left: `${50 + (diff / 76) * 50}%` }}
+                />
+              );
+            })()}
+        </div>
+        <div className="mt-0.5 text-center font-mono-tabular text-[11px] font-semibold tracking-wider text-[#d9a441]">
+          {String(headingDeg).padStart(3, '0')}°
+        </div>
+
+        {hud.isMultiplayer && (
+          <div className="mt-1.5 flex items-center gap-3 border border-white/15 bg-[#0b100d]/90 px-3.5 py-1 font-mono-tabular text-xs">
+            {hud.mpMode === 'ffa' ? (
+              <span className="font-semibold text-[#d9a441]">БОЙ НА ВЫЖИВАНИЕ</span>
+            ) : hud.mpMode === 'coop_defense' || hud.mpMode === 'coop_patrol' ? (
+              <span className="font-semibold text-[#7be495]">
+                КООП · СЧЁТ {hud.mpTeamScores?.alpha ?? 0}
+              </span>
+            ) : (
+              <>
+                <span className="font-bold text-[#7be495]">
+                  АЛЬФА {hud.mpTeamScores?.alpha ?? 0}
+                </span>
+                <span className="text-[#6d766b]">:</span>
+                <span className="font-bold text-[#eb5757]">
+                  {hud.mpTeamScores?.bravo ?? 0} БРАВО
+                </span>
+              </>
+            )}
+            <span className="border-l border-white/15 pl-3 text-white">
+              {formatTime(hud.mpTimeRemaining ?? 0)}
+            </span>
+            {hud.mpCapturePoints && hud.mpCapturePoints.length > 0 && (
+              <div className="flex items-center gap-1.5 border-l border-white/15 pl-3">
+                {hud.mpCapturePoints.map((cp) => (
+                  <span
+                    key={cp.id}
+                    className={`border px-1.5 py-0.5 text-[10px] font-bold ${
+                      cp.owner === 'alpha'
+                        ? 'border-[#7be495] bg-[#172b1d] text-[#7be495]'
+                        : cp.owner === 'bravo'
+                        ? 'border-[#eb5757] bg-[#2e1414] text-[#eb5757]'
+                        : 'border-white/25 bg-[#161c18] text-[#cfd6cc]'
+                    }`}
+                  >
+                    {cp.label}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {hud.activeEventBanner && (
+          <div className="mt-2 border border-[#d9a441]/55 bg-[#19150b]/92 px-4 py-1 text-xs font-medium text-[#f2c94c]">
+            {hud.activeEventBanner}
+          </div>
+        )}
+      </div>
+
+      {/* TOP LEFT: Mission Objective, Mode Telemetry & Fireteam Roster */}
+      <div className="absolute left-5 top-5 flex w-76 flex-col gap-2.5">
+        <div className="relative border border-white/14 bg-[#0b100d]/88 p-3.5">
+          <div className="flex items-center justify-between text-[11px] tracking-wider text-[#d9a441]">
+            <span className="font-display text-sm font-semibold tracking-wider truncate">
+              {hud.missionTitle}
+            </span>
+            <span className="font-mono-tabular text-[#9aa596] shrink-0">
+              {formatTime(hud.missionTimer)}
+            </span>
+          </div>
+          {activeObj && (
+            <div className="mt-2 border-t border-white/10 pt-2">
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-white">
+                <span>{activeObj.title}</span>
+                {activeObj.progressText && (
+                  <span className="shrink-0 bg-[#d9a441]/15 px-1.5 py-0.5 font-mono-tabular text-[11px] text-[#f2c94c]">
+                    {activeObj.progressText}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[#adb5a9]">
+                {activeObj.description}
+              </p>
+            </div>
+          )}
+
+          {/* Mode-Specific Telemetry */}
+          {hud.convoyHp !== null && hud.convoyProgress !== null && (
+            <div className="mt-2 border-t border-white/10 pt-2 font-mono-tabular text-[11px]">
+              <div className="flex justify-between text-[#56ccf2]">
+                <span>Бронеколонна</span>
+                <span>
+                  HP {Math.round(hud.convoyHp)} · Маршрут {Math.round(hud.convoyProgress)}%
+                </span>
+              </div>
+              <div className="mt-1 h-1.5 w-full bg-white/10">
+                <div
+                  className="h-full bg-[#56ccf2]"
+                  style={{ width: `${Math.min(100, Math.max(0, hud.convoyProgress))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {hud.baseHp !== null && (
+            <div className="mt-2 border-t border-white/10 pt-2 font-mono-tabular text-[11px]">
+              <div className="flex justify-between text-[#7be495]">
+                <span>Узел обороны</span>
+                <span>{Math.round(hud.baseHp)} HP</span>
+              </div>
+              <div className="mt-1 h-1.5 w-full bg-white/10">
+                <div
+                  className="h-full bg-[#7be495]"
+                  style={{ width: `${Math.min(100, Math.max(0, (hud.baseHp / 1000) * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {hud.gameMode === 'survival' && (
+            <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-2 font-mono-tabular text-[11px] text-[#f2c94c]">
+              <span>Волна {hud.survivalWave}</span>
+              <span>Счёт: {hud.modeScore}</span>
+            </div>
+          )}
+        </div>
+
+        {hud.isMultiplayer ? (
+          <div className="border border-white/14 bg-[#0b100d]/88 p-3">
+            <div className="mb-2 flex items-center justify-between text-xs text-[#9aa596]">
+              <span className="flex items-center gap-1.5 font-display font-semibold tracking-wider text-[#cfd6cc]">
+                <Users className="h-3.5 w-3.5 text-[#56ccf2]" />
+                БОЙЦЫ В МАТЧЕ ({hud.mpPlayers?.length ?? 0})
+              </span>
+              <span className="font-mono-tabular text-[10px] text-[#8d9689]">[TAB] ТАБЛИЦА</span>
+            </div>
+            <div className="flex flex-col gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+              {(hud.mpPlayers ?? []).slice(0, 8).map((p) => {
+                const isAlly =
+                  hud.mpMode === 'coop_defense' ||
+                  hud.mpMode === 'coop_patrol' ||
+                  (hud.mpMode !== 'ffa' && p.team === hud.mpTeam);
+                return (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between border-b border-white/6 pb-1 text-[11px] last:border-0 last:pb-0"
+                  >
+                    <div className="flex items-center gap-1.5 truncate">
+                      <span
+                        className={`font-semibold truncate ${
+                          isAlly ? 'text-[#7be495]' : 'text-[#eb5757]'
+                        }`}
+                      >
+                        {p.callsign}
+                      </span>
+                      {p.voiceSpeaking && !p.voiceMuted && (
+                        <Mic className="h-3 w-3 shrink-0 text-[#56ccf2]" />
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 font-mono-tabular text-[10px]">
+                      <span className={p.alive ? 'text-[#cfd6cc]' : 'text-[#eb5757]'}>
+                        {p.alive ? `${p.kills}/${p.deaths}` : 'Выбыл'}
+                      </span>
+                      <span className="text-[#8d9689]">{p.ping}мс</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="border border-white/14 bg-[#0b100d]/88 p-3">
+            <div className="mb-2 flex items-center justify-between text-xs text-[#9aa596]">
+              <span className="flex items-center gap-1.5 font-display font-semibold tracking-wider text-[#cfd6cc]">
+                <Users className="h-3.5 w-3.5 text-[#7be495]" />
+                ОТРЯД ({aliveSquadCount}/{hud.squad.length})
+              </span>
+              <span className="font-mono-tabular text-[10px] text-[#8d9689]">[TAB] ПРИКАЗЫ</span>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {hud.squad.map((m) => {
+                const hpRatio = Math.max(0, Math.min(1, m.hp / m.maxHp));
+                return (
+                  <div key={m.id} className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="font-semibold text-[#e6ebe4]">{m.callsign}</span>
+                        <span className="text-[10px] text-[#7f8a7d]">
+                          {m.role} · Ур.{m.level}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 font-mono-tabular text-[10px]">
+                        <span
+                          className={
+                            m.state === 'DOWNED'
+                              ? 'text-[#eb5757] font-semibold'
+                              : m.state === 'COMBAT'
+                              ? 'text-[#f2c94c]'
+                              : m.state === 'REVIVING'
+                              ? 'text-[#56ccf2]'
+                              : 'text-[#8db98d]'
+                          }
+                        >
+                          {m.state === 'DOWNED' ? `Ранен ${m.downedTimer}с` : STATE_LABELS[m.state]}
+                        </span>
+                        <span className="w-7 text-right text-[#8d9689]">{m.distanceToPlayer}м</span>
+                      </div>
+                    </div>
+                    <div className="h-1 w-full bg-white/10">
+                      <div
+                        className="h-full origin-left transition-transform duration-150"
+                        style={{
+                          transform: `scaleX(${hpRatio})`,
+                          backgroundColor:
+                            m.state === 'DOWNED'
+                              ? '#eb5757'
+                              : m.hp < 50
+                              ? '#f2c94c'
+                              : '#6fcf97',
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* TOP RIGHT: Tactical Radar Minimap, Threats & Radio Feed */}
+      <div className="absolute right-5 top-5 flex w-64 flex-col items-end gap-2.5">
+        <div className="relative border border-white/14 bg-[#0b100d]/90 p-2">
+          <div className="mb-1.5 flex items-center justify-between px-0.5 text-[11px] text-[#9aa596]">
+            <span className="truncate font-medium text-[#d8dfd6]">{hud.zoneName}</span>
+            <span className="shrink-0 font-mono-tabular text-[10px] text-[#7be495]">
+              [M] КАРТА
+            </span>
+          </div>
+          <MinimapCanvas hud={hud} size={228} />
+          <div className="mt-1 flex items-center justify-between px-0.5 font-mono-tabular text-[10px] text-[#7f8a7d]">
+            <span>
+              X:{Math.round(hud.playerX)} Z:{Math.round(hud.playerZ)}
+            </span>
+            <span>УСТРАНЕНО: {hud.kills}</span>
+          </div>
+        </div>
+
+        {(hud.enemyFpvAlert || hud.enemyDroneAlert || hud.ewAlertText) && (
+          <div className="flex w-full flex-col gap-1.5">
+            {hud.enemyFpvAlert && (
+              <div className="radio-slide-in flex items-center gap-2 border border-[#eb5757]/65 bg-[#361010]/92 px-3 py-1.5 text-xs font-semibold text-[#ffb8b8]">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-[#eb5757]" />
+                <span>УГРОЗА: ВРАЖЕСКИЙ FPV-ДРОН</span>
+              </div>
+            )}
+            {hud.enemyDroneAlert && !hud.enemyFpvAlert && (
+              <div className="radio-slide-in flex items-center gap-2 border border-[#f2c94c]/55 bg-[#2a220c]/92 px-3 py-1.5 text-xs font-medium text-[#f6dc8d]">
+                <Navigation className="h-4 w-4 shrink-0 text-[#f2c94c]" />
+                <span>В СЕКТОРЕ РАЗВЕДДРОН ПРОТИВНИКА</span>
+              </div>
+            )}
+            {hud.ewAlertText && (
+              <div className="radio-slide-in flex items-center gap-2 border border-amber-500/55 bg-[#2a1f0d]/92 px-3 py-1.5 text-xs font-medium text-amber-200">
+                <Wifi className="h-4 w-4 shrink-0 text-amber-400" />
+                <span>{hud.ewAlertText}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {hud.isMultiplayer && hud.mpKillfeed && hud.mpKillfeed.length > 0 && (
+          <div className="w-full border border-white/14 bg-[#0b100d]/88 p-2.5">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium tracking-wider text-[#9aa596]">
+              <Skull className="h-3.5 w-3.5 text-[#eb5757]" />
+              <span>СВОДКА БОЯ</span>
+            </div>
+            <div className="flex flex-col gap-1">
+              {hud.mpKillfeed.slice(0, 5).map((kf) => (
+                <div
+                  key={kf.id}
+                  className="flex items-center justify-between gap-1.5 text-[11px] font-mono-tabular"
+                >
+                  <span
+                    className={`truncate font-semibold ${
+                      kf.attackerTeam === hud.mpTeam ? 'text-[#7be495]' : 'text-[#f2c94c]'
+                    }`}
+                  >
+                    {kf.attackerCallsign}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-[#8d9689]">
+                    {kf.isHeadshot ? '[ГОЛОВА]' : '→'}
+                  </span>
+                  <span
+                    className={`truncate font-semibold ${
+                      kf.victimTeam === hud.mpTeam ? 'text-[#7be495]' : 'text-[#eb5757]'
+                    }`}
+                  >
+                    {kf.victimCallsign}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {hud.radioLog.length > 0 && (
+          <div className="w-full border border-white/14 bg-[#0b100d]/88 p-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium tracking-wider text-[#9aa596]">
+              <span className="flex items-center gap-1.5">
+                <Radio className="h-3.5 w-3.5 text-[#7be495]" />
+                <span>РАДИОЭФИР</span>
+              </span>
+              <span className="font-mono-tabular text-[#7be495]">
+                {hud.signalStrength > 45 ? '148.200 МГц' : 'ПОМЕХИ'}
+              </span>
+            </div>
+            <div className="flex flex-col gap-2">
+              {hud.radioLog.slice(0, 3).map((msg) => (
+                <div key={msg.id} className="radio-slide-in text-[11px] leading-snug">
+                  <span
+                    className={`font-semibold ${
+                      msg.priority === 'alert'
+                        ? 'text-[#eb5757]'
+                        : msg.priority === 'command'
+                        ? 'text-[#d9a441]'
+                        : 'text-[#8db98d]'
+                    }`}
+                  >
+                    {msg.sender}:{' '}
+                  </span>
+                  <span className="text-[#d6dcd3]">{msg.text}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* CHOICE POINT PROMPT (F7 / F8 or Click) */}
+      {hud.activeChoice && (
+        <div className="pointer-events-auto absolute left-1/2 top-[22%] w-full max-w-lg -translate-x-1/2 border border-[#d9a441]/60 bg-[#0b100d]/95 p-4">
+          <div className="text-xs font-semibold text-[#d9a441]">{hud.activeChoice.speaker}</div>
+          <div className="mt-1 text-sm font-medium text-white">{hud.activeChoice.prompt}</div>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              onClick={() =>
+                onSelectChoice?.(
+                  hud.activeChoice!.id,
+                  hud.activeChoice!.optionA.id,
+                  hud.activeChoice!.optionA.label
+                )
+              }
+              className="border border-[#7be495]/45 bg-[#162219] p-2.5 text-left hover:bg-[#203224] cursor-pointer"
+            >
+              <div className="font-mono-tabular text-[11px] text-[#7be495]">[F7] Вариант А</div>
+              <div className="text-xs font-semibold text-white">
+                {hud.activeChoice.optionA.label}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#9aa596]">
+                {hud.activeChoice.optionA.effectText}
+              </div>
+            </button>
+            <button
+              onClick={() =>
+                onSelectChoice?.(
+                  hud.activeChoice!.id,
+                  hud.activeChoice!.optionB.id,
+                  hud.activeChoice!.optionB.label
+                )
+              }
+              className="border border-[#d9a441]/45 bg-[#1e1a10] p-2.5 text-left hover:bg-[#2c2617] cursor-pointer"
+            >
+              <div className="font-mono-tabular text-[11px] text-[#d9a441]">[F8] Вариант Б</div>
+              <div className="text-xs font-semibold text-white">
+                {hud.activeChoice.optionB.label}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#9aa596]">
+                {hud.activeChoice.optionB.effectText}
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MULTIPLAYER CHAT & VOICE MODULE (above bottom-left vitals) */}
+      {hud.isMultiplayer && (
+        <div className="absolute bottom-44 left-5 flex w-80 flex-col gap-1.5">
+          {chatMessages.length > 0 && (
+            <div className="border border-white/12 bg-[#0b100d]/82 p-2 text-[11px] max-h-32 overflow-y-auto">
+              {chatMessages.slice(-5).map((m) => (
+                <div key={m.id} className="leading-snug">
+                  <span className="text-[#7be495] font-semibold">
+                    {m.channel === 'team' ? '[Отряд] ' : ''}
+                    {m.senderCallsign}:{' '}
+                  </span>
+                  <span className="text-[#e0e6de]">{m.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {chatOpen ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = chatDraft.trim();
+                if (trimmed) onSendChat?.(trimmed, chatChannel);
+                setChatDraft('');
+                onCloseChat?.();
+              }}
+              className="pointer-events-auto flex items-center gap-1 border border-[#56ccf2]/60 bg-[#0b100d]/95 p-1.5"
+            >
+              <button
+                type="button"
+                onClick={() => setChatChannel((c) => (c === 'all' ? 'team' : 'all'))}
+                className="shrink-0 border border-white/15 bg-[#161e19] px-1.5 py-1 text-[10px] font-semibold text-[#d9a441] cursor-pointer"
+              >
+                {chatChannel === 'all' ? 'Общий' : 'Команда'}
+              </button>
+              <input
+                type="text"
+                autoFocus
+                maxLength={220}
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    onCloseChat?.();
+                  }
+                }}
+                placeholder="Сообщение..."
+                className="min-w-0 flex-1 bg-transparent px-1.5 text-xs text-white outline-none"
+              />
+              <button
+                type="submit"
+                className="shrink-0 bg-[#436541] p-1 text-white hover:bg-[#527a4f] cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          ) : (
+            <div className="pointer-events-auto flex items-center gap-2 text-[10px] font-mono-tabular">
+              <span className="flex items-center gap-1 border border-white/12 bg-[#0b100d]/82 px-2 py-1 text-[#9aa596]">
+                <MessageSquare className="h-3 w-3 text-[#56ccf2]" />
+                [T] Чат
+              </span>
+              <button
+                type="button"
+                onClick={() => onToggleVoice?.()}
+                className={`flex items-center gap-1 border px-2 py-1 cursor-pointer ${
+                  voiceEnabled && !voiceMuted
+                    ? 'border-[#7be495]/60 bg-[#142519] text-[#7be495]'
+                    : 'border-white/12 bg-[#0b100d]/82 text-[#9aa596]'
+                }`}
+              >
+                {voiceEnabled && !voiceMuted ? (
+                  <Mic className="h-3 w-3" />
+                ) : (
+                  <MicOff className="h-3 w-3" />
+                )}
+                <span>[K] {voiceEnabled && !voiceMuted ? 'Микрофон ВКЛ' : 'Микрофон ВЫКЛ'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MULTIPLAYER RESPAWN COUNTDOWN OVERLAY */}
+      {hud.isMultiplayer && !hud.mpAlive && (
+        <div className="absolute left-1/2 top-[38%] -translate-x-1/2 border border-[#eb5757]/60 bg-[#1e0e0e]/92 px-6 py-4 text-center">
+          <div className="font-display text-2xl font-bold tracking-wider text-[#ffb8b8]">
+            БОЕЦ ВЫБЫЛ ИЗ СТРОЯ
+          </div>
+          <div className="mt-1 font-mono-tabular text-sm text-[#e5e8e3]">
+            Возрождение через {Math.max(1, Math.ceil(hud.mpRespawnTimer ?? 4))} сек...
+          </div>
+        </div>
+      )}
+
+      {/* BOTTOM LEFT: Soldier Vitals, Armor & Stance Module */}
+      <div className="absolute bottom-5 left-5 w-72 border border-white/14 bg-[#0b100d]/88 p-3.5">
+        <div className="flex items-baseline justify-between">
+          <span className="flex items-center gap-1.5 font-display text-xs font-semibold tracking-wider text-[#9aa596]">
+            <HeartPulse className="h-3.5 w-3.5 text-[#6fcf97]" />
+            СОСТОЯНИЕ БОЙЦА
+          </span>
+          <span className="font-mono-tabular text-[11px] font-medium text-[#cfd6cc]">
+            {STANCE_LABELS[hud.stance]}
+          </span>
+        </div>
+
+        <div className="mt-2 flex items-center gap-3">
+          <span
+            className="font-mono-tabular text-3xl font-bold leading-none"
+            style={{
+              color: hud.hp > 50 ? '#ffffff' : hud.hp > 25 ? '#f2c94c' : '#eb5757',
+            }}
+          >
+            {hud.hp}
+          </span>
+          <div className="flex flex-1 flex-col gap-1.5">
+            <div className="h-2 w-full bg-white/10">
+              <div
+                className="h-full origin-left transition-transform duration-150"
+                style={{
+                  transform: `scaleX(${Math.max(0, Math.min(1, hud.hp / hud.maxHp))})`,
+                  backgroundColor:
+                    hud.hp > 50 ? '#6fcf97' : hud.hp > 25 ? '#f2c94c' : '#eb5757',
+                }}
+              />
+            </div>
+            {hud.maxArmor > 0 && (
+              <div className="flex items-center gap-2">
+                <Shield className="h-3 w-3 text-[#56ccf2] shrink-0" />
+                <div className="h-1 flex-1 bg-white/10">
+                  <div
+                    className="h-full origin-left bg-[#56ccf2] transition-transform duration-150"
+                    style={{
+                      transform: `scaleX(${Math.max(0, Math.min(1, hud.armor / hud.maxArmor))})`,
+                    }}
+                  />
+                </div>
+                <span className="font-mono-tabular text-[10px] text-[#56ccf2]">
+                  {Math.round(hud.armor)}
+                </span>
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <div className="h-1 flex-1 bg-white/10">
+                <div
+                  className="h-full origin-left bg-[#7fb8e6] transition-transform duration-150"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.stamina / 100))})` }}
+                />
+              </div>
+              <span className="font-mono-tabular text-[10px] text-[#8d9689]">{hud.stamina}%</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-1.5 font-mono-tabular text-[10px] text-[#9aa596]">
+          <span className={hud.flashlightOn ? 'text-[#f2c94c]' : ''}>
+            <Flashlight className="mr-1 inline h-3 w-3" />
+            [L] Фонарь
+          </span>
+          <span className={hud.nvgActive ? 'text-[#7be495]' : ''}>[N] ПНВ</span>
+          {hud.hp < 55 && hud.medkits > 0 && (
+            <span className="text-[#7be495]">[H] Аптечка ({hud.medkits})</span>
+          )}
+        </div>
+      </div>
+
+      {/* BOTTOM CENTER: VEHICLE TELEMETRY WHEN DRIVING/FLYING */}
+      {hud.cameraMode === 'vehicle' && hud.vehicleName && (
+        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 border border-[#d9a441]/50 bg-[#0b100d]/92 px-5 py-3 font-mono-tabular">
+          <div className="flex items-center gap-4">
+            <Truck className="h-5 w-5 text-[#d9a441]" />
+            <div>
+              <div className="text-xs font-semibold text-white">{hud.vehicleName}</div>
+              <div className="text-[11px] text-[#9aa596]">
+                {hud.vehicleKind === 'heli'
+                  ? '[WASD] Полёт · [Пробел / Ctrl] Высота · [E] Выйти'
+                  : hud.vehicleHasTurret
+                  ? '[WASD] Вождение · [ЛКМ] 30мм пушка · [E] Выйти'
+                  : '[WASD] Вождение · [Shift] Ускорение · [E] Выйти'}
+              </div>
+            </div>
+            <div className="border-l border-white/15 pl-4 text-right">
+              <div className="text-xl font-bold text-white">{hud.vehicleSpeedKmh} км/ч</div>
+              <div className="text-[11px] text-[#7be495]">
+                Броня: {Math.round(hud.vehicleHp)} / {hud.vehicleMaxHp}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BOTTOM RIGHT: Weapon, Consumables & UAV Telemetry Dock */}
+      <div className="absolute bottom-5 right-5 flex flex-col items-end gap-2">
+        <div className="flex items-stretch gap-2">
+          <div className="relative flex items-center gap-4 border border-white/14 bg-[#0b100d]/88 px-4 py-2.5">
+            <div>
+              <div className="flex items-center gap-2 font-mono-tabular text-[10px] text-[#8d9689]">
+                <span className={hud.weaponSlot === 'rifle' ? 'text-[#d9a441]' : ''}>[1]</span>
+                <span className={hud.weaponSlot === 'pistol' ? 'text-[#d9a441]' : ''}>[2]</span>
+                <span className={hud.weaponSlot === 'tablet' ? 'text-[#d9a441]' : ''}>[3]</span>
+                <span className="border border-white/15 px-1 text-[#cfd6cc]">
+                  [B] {hud.fireMode === 'auto' ? 'АВТО' : 'ОДИН'}
+                </span>
+                <span className="text-[#9aa596]">{hud.opticName}</span>
+              </div>
+              <div className="mt-0.5 font-display text-lg font-semibold tracking-wide text-white">
+                {hud.weaponSlot === 'rifle'
+                  ? hud.primaryWeaponName
+                  : hud.weaponSlot === 'pistol'
+                  ? hud.secondaryWeaponName
+                  : 'ПУЛЬТ БПЛА'}
+              </div>
+            </div>
+
+            {hud.weaponSlot !== 'tablet' && (
+              <div className="border-l border-white/12 pl-4 font-mono-tabular">
+                {hud.isReloading ? (
+                  <span className="text-xs font-semibold tracking-wider text-[#d9a441]">
+                    ПЕРЕЗАРЯДКА...
+                  </span>
+                ) : (
+                  <div className="flex items-baseline gap-1.5">
+                    <span
+                      className={`text-3xl font-bold leading-none ${
+                        hud.magAmmo <= 5 ? 'text-[#eb5757]' : 'text-white'
+                      }`}
+                    >
+                      {hud.magAmmo}
+                    </span>
+                    <span className="text-xs text-[#8d9689]">/ {hud.reserveAmmo}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="border-l border-white/12 pl-4 font-mono-tabular text-[11px]">
+              <div className="text-[#cfd6cc]">[V] Гран: {hud.grenades}</div>
+              <div className="text-[#8db98d]">[H] Аптеч: {hud.medkits}</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4 border border-white/14 bg-[#0b100d]/88 px-3.5 py-2 font-mono-tabular text-[11px]">
+          <div className="flex items-center gap-2">
+            <Battery className="h-3.5 w-3.5 text-[#7be495]" />
+            <span className="text-[#9aa596]">[Q] БПЛА</span>
+            <span className="font-semibold text-white">{hud.droneBattery}%</span>
+            <div className="h-1.5 w-10 bg-white/10">
+              <div
+                className="h-full origin-left bg-[#7be495]"
+                style={{ transform: `scaleX(${hud.droneBattery / 100})` }}
+              />
+            </div>
+          </div>
+
+          <div className="border-l border-white/12 pl-3">
+            <span className="text-[#9aa596]">[G] FPV: </span>
+            <span
+              className={`font-semibold ${
+                hud.fpvCooldown > 0 ? 'text-[#f2c94c]' : 'text-[#7be495]'
+              }`}
+            >
+              {hud.fpvCooldown > 0 ? `${hud.fpvCooldown}с` : 'ГОТОВ'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 border-l border-white/12 pl-3">
+            <span className="text-[#9aa596]">РЭБ</span>
+            <div className="flex items-end gap-0.5">
+              {[1, 2, 3, 4, 5].map((bar) => (
+                <div
+                  key={bar}
+                  className="w-1 transition-colors"
+                  style={{
+                    height: `${4 + bar * 2}px`,
+                    backgroundColor:
+                      bar <= signalBars
+                        ? hud.signalStrength > 60
+                          ? '#6fcf97'
+                          : hud.signalStrength > 30
+                          ? '#f2c94c'
+                          : '#eb5757'
+                        : 'rgba(255,255,255,0.15)',
+                  }}
+                />
+              ))}
+            </div>
+            <span className="font-semibold text-white">{hud.signalStrength}%</span>
+          </div>
+        </div>
+      </div>
+
+      {/* CENTER: Tactical Crosshair, Optic Reticle, Hitmarker & Circular [E] Hold Prompt */}
+      {(hud.cameraMode === 'fps' || (hud.cameraMode === 'vehicle' && hud.vehicleHasTurret)) &&
+        !hud.isAiming && (
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+            <div className="relative h-1 w-1 rounded-full bg-white/85">
+              <span
+                className="absolute left-1/2 h-2.5 w-[1.5px] -translate-x-1/2 bg-white/85"
+                style={{ bottom: `${spreadPx}px` }}
+              />
+              <span
+                className="absolute left-1/2 h-2.5 w-[1.5px] -translate-x-1/2 bg-white/85"
+                style={{ top: `${spreadPx}px` }}
+              />
+              <span
+                className="absolute top-1/2 h-[1.5px] w-2.5 -translate-y-1/2 bg-white/85"
+                style={{ right: `${spreadPx}px` }}
+              />
+              <span
+                className="absolute top-1/2 h-[1.5px] w-2.5 -translate-y-1/2 bg-white/85"
+                style={{ left: `${spreadPx}px` }}
+              />
+            </div>
+          </div>
+        )}
+
+      {hud.cameraMode === 'fps' && hud.isAiming && (
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+          <Crosshair
+            className={`h-5 w-5 ${isThermalAiming ? 'text-cyan-300' : 'text-red-400/90'}`}
+          />
+        </div>
+      )}
+
+      {hud.hitMarkerTimer > 0 && (
+        <div className="hitmarker-pop absolute left-1/2 top-1/2 h-6 w-6">
+          <div
+            className={`absolute inset-0 rotate-45 border-t-2 border-b-2 ${
+              hud.headshotMarker ? 'border-amber-300' : 'border-red-400/95'
+            }`}
+          />
+          <div
+            className={`absolute inset-0 -rotate-45 border-t-2 border-b-2 ${
+              hud.headshotMarker ? 'border-amber-300' : 'border-red-400/95'
+            }`}
+          />
+        </div>
+      )}
+
+      {hud.interactPrompt && (
+        <div className="absolute left-1/2 top-[59%] flex -translate-x-1/2 items-center gap-3 border border-[#d9a441]/55 bg-[#0b100d]/92 px-4 py-2 text-xs font-medium text-[#f6e4b8]">
+          {hud.interactProgress > 0 && (
+            <svg className="h-6 w-6 shrink-0 -rotate-90" viewBox="0 0 24 24">
+              <circle
+                cx="12"
+                cy="12"
+                r="9"
+                fill="none"
+                stroke="rgba(255,255,255,0.16)"
+                strokeWidth="2.5"
+              />
+              <circle
+                cx="12"
+                cy="12"
+                r="9"
+                fill="none"
+                stroke="#f2c94c"
+                strokeWidth="2.5"
+                strokeDasharray={56.55}
+                strokeDashoffset={56.55 * (1 - hud.interactProgress)}
+              />
+            </svg>
+          )}
+          <span>{hud.interactPrompt}</span>
+        </div>
+      )}
+
+      {!hud.pointerLocked && (
+        <div className="pointer-events-auto absolute left-1/2 top-16 -translate-x-1/2">
+          <button
+            onClick={onLockPointer}
+            className="cursor-pointer border border-white/20 bg-[#121814]/92 px-4 py-1.5 text-xs font-medium text-[#e5e8e3] transition-colors hover:bg-[#1d2620]"
+          >
+            Нажмите на экран для захвата мыши · [Esc] Пауза
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

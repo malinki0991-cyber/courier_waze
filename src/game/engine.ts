@@ -1,0 +1,6733 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { SpatialAudioEngine } from './audio';
+import type {
+  CapturePointNetState,
+  ChatMessagePayload,
+  KillFeedEntry,
+  RemoteAnimMode,
+  RemotePlayerTransform,
+  RoomSnapshot,
+  TeamId,
+} from '../shared/multiplayer';
+import { MultiplayerClient } from './multiplayer';
+import {
+  BACKPACKS,
+  DEFAULT_LOADOUT,
+  GADGETS,
+  HELMETS,
+  MAPS_CATALOG,
+  OPTICS,
+  PRIMARY_WEAPONS,
+  SECONDARY_WEAPONS,
+  SQUAD_TEMPLATES,
+  UNIFORMS,
+  VEHICLES_CATALOG,
+  VehicleSpec,
+  VESTS,
+} from './catalog';
+import { buildDynamicOpMission, MISSIONS } from './missions';
+import {
+  animateSoldierRig,
+  buildMapEnvironment,
+  createDroneModel,
+  createFirstPersonRig,
+  createHelicopterModel,
+  createSkyDome,
+  createSoldierRig,
+  createSteelTargetMesh,
+  createVehicleModel,
+  disposeObject3D,
+  DroneModel,
+  FirstPersonRig,
+  HelicopterModel,
+  SoldierGearVisuals,
+  SoldierRig,
+  SoldierRoleId,
+  VehicleModel,
+} from './models';
+import { characterFingerprint, computeCharacterStats } from '../shared/character';
+import { findTacticalCoverPoint, NavGrid, NavPoint } from './pathfinding';
+import {
+  createSoldierRagdoll,
+  DynamicDebris,
+  resolveSphereWorld,
+  SoldierRagdoll,
+  stepSoldierRagdoll,
+  syncRagdollToRig,
+} from './physics';
+import {
+  createTerrainMesh,
+  distanceToRiver,
+  getZoneNameAt,
+  groundHeightAt,
+  hasHarborWater,
+  hasRiverOnMap,
+  PLAYABLE_BOUNDS,
+  resolveCharacterCollisions,
+  roadCenterX,
+  setActiveMapId,
+  surfaceTypeAt,
+  walkableHeightAt,
+  WorldCollisionData,
+} from './terrain';
+import { createGameTextures, GameTextureSet } from './textures';
+import {
+  ActiveChoicePrompt,
+  CameraMode,
+  DroneTargetBox,
+  FireMode,
+  GameModeId,
+  GameSettings,
+  HudSnapshot,
+  LaunchRequest,
+  MapBiomeId,
+  MapMarker,
+  MissionDefinition,
+  ObjectiveState,
+  PlayerLoadout,
+  PlayerStance,
+  RadioMessage,
+  SaveProgress,
+  SquadBehaviorType,
+  SquadClassId,
+  SquadCommandType,
+  SquadMemberProfile,
+  SquadMemberState,
+  TimeOfDayMode,
+  VehicleKind,
+  WeaponSlot,
+  WeatherMode,
+} from './types';
+
+interface BulletTracer {
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  life: number;
+  fromAlly: boolean;
+  damage: number;
+}
+
+interface ShellCasing {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  life: number;
+}
+
+interface ThrownGrenade {
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  fuse: number;
+}
+
+interface SmokeParticle {
+  sprite: THREE.Sprite;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  startScale: number;
+  endScale: number;
+}
+
+interface SparkParticle {
+  sprite: THREE.Sprite;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+interface ExplosionLight {
+  light: THREE.PointLight;
+  life: number;
+  maxLife: number;
+  baseIntensity: number;
+}
+
+interface ShockwaveRing {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  maxScale: number;
+}
+
+interface SquadActor {
+  id: string;
+  roleId: SoldierRoleId;
+  classId: SquadClassId;
+  behavior: SquadBehaviorType;
+  level: number;
+  accuracyBonus: number;
+  speedBonus: number;
+  callsign: string;
+  role: string;
+  rig: SoldierRig;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  state: SquadMemberState;
+  downedTimer: number;
+  fireCooldown: number;
+  muzzleTimer: number;
+  phase: number;
+  formationOffset: THREE.Vector2;
+  targetCover: { x: number; z: number } | null;
+  path: NavPoint[];
+  pathIndex: number;
+  repathTimer: number;
+  lastGoalX: number;
+  lastGoalZ: number;
+  scanYaw: number;
+}
+
+interface EnemyActor {
+  id: string;
+  archetype: 'patrol' | 'assault' | 'marksman';
+  rig: SoldierRig;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  alerted: boolean;
+  alertTimer: number;
+  spottedTimer: number;
+  fireCooldown: number;
+  burstLeft: number;
+  muzzleTimer: number;
+  flinchTimer: number;
+  coverTimer: number;
+  coverSpot: { x: number; z: number } | null;
+  phase: number;
+  patrolAnchor: THREE.Vector3;
+  patrolTarget: THREE.Vector3;
+  path: NavPoint[];
+  pathIndex: number;
+  repathTimer: number;
+  scanYaw: number;
+  dead: boolean;
+  deathTimer: number;
+  ragdoll: SoldierRagdoll | null;
+}
+
+interface AllyPatrolActor {
+  id: string;
+  callsign: string;
+  rig: SoldierRig;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  phase: number;
+  fireCooldown: number;
+  muzzleTimer: number;
+  targetX: number;
+  targetZ: number;
+  path: NavPoint[];
+  pathIndex: number;
+  repathTimer: number;
+  dead: boolean;
+  deathTimer: number;
+  ragdoll: SoldierRagdoll | null;
+}
+
+interface VehicleActor {
+  id: string;
+  kind: VehicleKind;
+  spec: VehicleSpec;
+  model: VehicleModel;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  speed: number;
+  steerAngle: number;
+  hp: number;
+  maxHp: number;
+  turretYaw: number;
+  fireCooldown: number;
+  isConvoy?: boolean;
+}
+
+interface RescueSurvivorActor {
+  id: string;
+  name: string;
+  rig: SoldierRig;
+  pos: THREE.Vector3;
+  rescued: boolean;
+}
+
+interface SteelTargetActor {
+  id: string;
+  root: THREE.Group;
+  plate: THREE.Mesh;
+  pos: THREE.Vector3;
+  downTimer: number;
+}
+
+interface CapturePointActor {
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  radius: number;
+  progress: number;
+  captured: boolean;
+}
+
+interface EnemyDroneActor {
+  id: string;
+  isFpv: boolean;
+  model: DroneModel;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  hp: number;
+  orbitAngle: number;
+  orbitCenter: THREE.Vector3;
+  spottedTimer: number;
+  dead: boolean;
+}
+
+interface PickupItem {
+  id: string;
+  type: 'ammo' | 'medkit' | 'intel' | 'side_intel';
+  mesh: THREE.Group;
+  pos: THREE.Vector3;
+  collected: boolean;
+}
+
+interface EwZoneRuntime {
+  id: string;
+  x: number;
+  z: number;
+  radius: number;
+  label: string;
+  disabled: boolean;
+}
+
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _v4 = new THREE.Vector3();
+const _proj = new THREE.Vector3();
+const _forward = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+const _raycaster = new THREE.Raycaster();
+
+function lerpAngle(current: number, target: number, lambda: number, dt: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * (1 - Math.exp(-lambda * dt));
+}
+
+export interface OperationCompletionStats {
+  mode: GameModeId;
+  mapId: MapBiomeId;
+  missionIndex: number;
+  title: string;
+  time: number;
+  kills: number;
+  headshots: number;
+  dronesDestroyed: number;
+  jammersDisabled: number;
+  vehiclesDrivenMeters: number;
+  survivorsRescued: number;
+  xpBonus: number;
+  sideObjectiveDone: boolean;
+  choiceMade: { choiceId: string; optionId: string; label: string } | null;
+}
+
+interface RemotePlayerActor {
+  id: string;
+  callsign: string;
+  team: TeamId;
+  rig: SoldierRig;
+  nameSprite: THREE.Sprite;
+  pos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  yaw: number;
+  targetYaw: number;
+  pitch: number;
+  targetPitch: number;
+  stance: PlayerStance;
+  animMode: RemoteAnimMode;
+  weaponSlot: WeaponSlot;
+  alive: boolean;
+  hp: number;
+  maxHp: number;
+  phase: number;
+  muzzleTimer: number;
+  loadoutKey: string;
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onMissionComplete: (stats: OperationCompletionStats) => void;
+  onMissionFailed: (reason: string, partialStats?: OperationCompletionStats) => void;
+  onToggleCommandMenu: () => void;
+  onToggleMapMenu: () => void;
+  onTogglePauseMenu: () => void;
+  onToggleChat?: () => void;
+  onToggleVoiceMute?: () => void;
+}
+
+export class FrontlineEngine {
+  private container: HTMLElement;
+  private callbacks: EngineCallbacks;
+  private settings: GameSettings;
+  private audio: SpatialAudioEngine;
+
+  private isSoftwareGl: boolean;
+  private renderer!: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private ssaoPass: SSAOPass | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private scene!: THREE.Scene;
+  private camera!: THREE.PerspectiveCamera;
+  private textures!: GameTextureSet;
+  private terrainMesh: THREE.Mesh | null = null;
+  private worldGroup: THREE.Group | null = null;
+  private currentMapId: MapBiomeId = 'forest_frontier';
+  private loadedEwKey = '';
+  private collisions!: WorldCollisionData;
+  private initialBoxMaxY: number[] = [];
+  private initialCylinderRad: number[] = [];
+  private navGrid!: NavGrid;
+  private jammerNodes!: Map<string, THREE.Group>;
+  private windUniforms!: { uTime: { value: number }; uWind: { value: number } };
+  private evacFlarePos!: THREE.Vector3;
+  private lodObjects: THREE.LOD[] = [];
+
+  private skyDome!: {
+    mesh: THREE.Mesh;
+    uniforms: {
+      uTopColor: { value: THREE.Color };
+      uHorizonColor: { value: THREE.Color };
+      uSunColor: { value: THREE.Color };
+      uSunDir: { value: THREE.Vector3 };
+      uTime: { value: number };
+      uCloudCover: { value: number };
+    };
+  };
+  private keyLight!: THREE.DirectionalLight;
+  private hemiLight!: THREE.HemisphereLight;
+  private flashlight!: THREE.SpotLight;
+  private flashlightOn = false;
+  private nvgActive = false;
+  private baseHemiIntensity = 0.78;
+  private rainPoints!: THREE.Points;
+  private snowPoints!: THREE.Points;
+  private dustPoints!: THREE.Points;
+  private wreckPositions: THREE.Vector3[] = [];
+  private baseKeyLightIntensity = 1.9;
+  private baseTopColor = new THREE.Color(0x3a4d57);
+  private baseHorizonColor = new THREE.Color(0x6d7c7e);
+  private baseSunColor = new THREE.Color(0xffe1b8);
+  private baseFogColor = new THREE.Color(0x6d7c7e);
+
+  private fpRig!: FirstPersonRig;
+  private reconDroneModel!: DroneModel;
+  private fpvDroneModel!: DroneModel;
+  private heliModel!: HelicopterModel;
+  private rescueSurvivors: RescueSurvivorActor[] = [];
+  private vehicles: VehicleActor[] = [];
+  private activeVehicle: VehicleActor | null = null;
+  private allyPatrols: AllyPatrolActor[] = [];
+  private steelTargets: SteelTargetActor[] = [];
+  private capturePoints: CapturePointActor[] = [];
+
+  private squad: SquadActor[] = [];
+  private enemies: EnemyActor[] = [];
+  private enemyDrones: EnemyDroneActor[] = [];
+  private pickups: PickupItem[] = [];
+  private ewZones: EwZoneRuntime[] = [];
+  private tracers: BulletTracer[] = [];
+  private casings: ShellCasing[] = [];
+  private grenades: ThrownGrenade[] = [];
+  private debris: DynamicDebris[] = [];
+  private smokes: SmokeParticle[] = [];
+  private sparks: SparkParticle[] = [];
+  private explosionLights: ExplosionLight[] = [];
+  private shockwaves: ShockwaveRing[] = [];
+  private scorches: THREE.Mesh[] = [];
+  private footprints: THREE.Mesh[] = [];
+  private lastFootprintPos = new THREE.Vector3(999, 999, 999);
+  private footprintStepRight = false;
+
+  private tracerGeo = new THREE.BoxGeometry(0.05, 0.05, 0.95);
+  private allyTracerMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.4, 1.9, 0.85),
+    toneMapped: false,
+  });
+  private enemyTracerMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.5, 0.65, 0.35),
+    toneMapped: false,
+  });
+  private casingGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.032, 6);
+  private casingMat = new THREE.MeshStandardMaterial({
+    color: 0xd4af37,
+    roughness: 0.3,
+    metalness: 0.9,
+  });
+  private grenadeGeo = new THREE.SphereGeometry(0.065, 8, 8);
+  private grenadeMat = new THREE.MeshStandardMaterial({ color: 0x3b4931, roughness: 0.6 });
+  private woodShardGeo = new THREE.BoxGeometry(0.32, 0.06, 0.14);
+  private woodShardMat = new THREE.MeshStandardMaterial({ color: 0x6b4e31, roughness: 0.85 });
+  private metalShardGeo = new THREE.BoxGeometry(0.24, 0.05, 0.18);
+  private metalShardMat = new THREE.MeshStandardMaterial({
+    color: 0x383c40,
+    roughness: 0.48,
+    metalness: 0.72,
+  });
+  private glassShardGeo = new THREE.BoxGeometry(0.18, 0.18, 0.025);
+  private glassShardMat = new THREE.MeshStandardMaterial({
+    color: 0xaad8ea,
+    roughness: 0.1,
+    metalness: 0.3,
+    transparent: true,
+    opacity: 0.7,
+  });
+  private footprintGeo = new THREE.PlaneGeometry(0.24, 0.42);
+  private footprintMat!: THREE.MeshBasicMaterial;
+
+  private mission: MissionDefinition = MISSIONS[0];
+  private gameMode: GameModeId = 'campaign';
+  private activeWeather: WeatherMode = 'mist';
+  private activeTimeOfDay: TimeOfDayMode = 'dawn';
+  private activeLoadout: PlayerLoadout = { ...DEFAULT_LOADOUT };
+  private squadRoster: SquadMemberProfile[] = SQUAD_TEMPLATES.map((m) => ({ ...m }));
+  private activeSquadIds: string[] = ['voron', 'sokol', 'molot', 'iskra', 'dok'];
+  private stageIndex = 0;
+  private stageHoldTimer = 0;
+  private missionTimer = 0;
+  private missionEnded = false;
+  private paused = false;
+  private inputBlocked = false;
+
+  private playerPos = new THREE.Vector3(-12, 2, -158);
+  private playerVel = new THREE.Vector3();
+  private playerYaw = 0;
+  private playerPitch = 0;
+  private onGround = true;
+  private stance: PlayerStance = 'stand';
+  private eyeHeight = 1.68;
+  private hp = 100;
+  private maxHp = 100;
+  private armor = 47;
+  private maxArmor = 47;
+  private stamina = 100;
+
+  private weaponSlot: WeaponSlot = 'rifle';
+  private fireMode: FireMode = 'auto';
+  private rifleMag = 30;
+  private rifleReserve = 180;
+  private pistolMag = 18;
+  private pistolReserve = 72;
+  private grenadeCount = 2;
+  private medkitCount = 2;
+  private grenadeThrowTimer = 0;
+  private medkitAnimTimer = 0;
+  private inspectTimer = 0;
+  private readonly inspectDuration = 1.45;
+  private isReloading = false;
+  private reloadTimer = 0;
+  private reloadTotalTime = 1.45;
+  private reloadBoltDone = false;
+  private isSprinting = false;
+  private fireCooldown = 0;
+  private boltKick = 0;
+  private isAiming = false;
+  private mouseDownLeft = false;
+  private singleShotLocked = false;
+  private recoilPitch = 0;
+  private recoilYaw = 0;
+  private swayX = 0;
+  private swayY = 0;
+  private stridePhase = 0;
+  private lastStepPhase = 0;
+  private muzzleFlashTimer = 0;
+  private hitMarkerTimer = 0;
+  private headshotMarker = false;
+  private damageFlashTimer = 0;
+  private damageDirectionAngle: number | null = null;
+  private shakeIntensity = 0;
+  private cameraRoll = 0;
+
+  private cameraMode: CameraMode = 'fps';
+  private droneBattery = 100;
+  private reconDronePos = new THREE.Vector3();
+  private reconDroneVel = new THREE.Vector3();
+  private reconDroneYaw = 0;
+  private reconDronePitch = -0.35;
+  private reconDroneZoom = 1;
+  private droneCriticalLossTimer = 0;
+
+  private fpvDronePos = new THREE.Vector3();
+  private fpvDroneYaw = 0;
+  private fpvDronePitch = -0.15;
+  private fpvCooldown = 0;
+  private readonly fpvMaxCooldown = 20;
+
+  private squadCommand: SquadCommandType = 'follow';
+  private squadWaypoint: { x: number; z: number } | null = null;
+
+  private radioLog: RadioMessage[] = [];
+  private kills = 0;
+  private headshots = 0;
+  private dronesDestroyed = 0;
+  private jammersDisabled = 0;
+  private vehiclesDrivenMeters = 0;
+  private survivorsRescued = 0;
+  private xpEarnedSession = 0;
+  private sideObjectiveDone = false;
+  private choiceMade: { choiceId: string; optionId: string; label: string } | null = null;
+  private activeChoice: ActiveChoicePrompt | null = null;
+  private choiceTriggered = false;
+  private activeEventBanner: string | null = null;
+  private eventBannerTimer = 0;
+  private randomEventTimer = 28;
+  private survivalWave = 0;
+  private modeScore = 0;
+  private convoyHp: number | null = null;
+  private convoyProgress: number | null = null;
+  private convoyVehicle: VehicleActor | null = null;
+  private convoyAmbushStage = 0;
+  private baseHp: number | null = null;
+  private defenseWave = 0;
+  private defenseWaveDelay = 0;
+  private freeroamSpawnTimer = 14;
+  private trainingTargetsHit = 0;
+
+  private interactProgress = 0;
+  private interactTargetLabel: string | null = null;
+  private ewSignalDisconnectedCooldown = 0;
+  private artilleryTimer = 11;
+  private evacSmokeTimer = 0;
+  private wreckSmokeTimer = 0;
+  private lightningTimer = 8;
+  private lightningFlash = 0;
+  private squadCalloutCooldown = 0;
+  private dokHealCooldown = 0;
+  private heliApproachProgress = 0;
+  private lastZoneReported = '';
+
+  private keys = new Set<string>();
+  private pointerLocked = false;
+  private draggingLook = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  private frameId = 0;
+  private lastTime = performance.now();
+  private elapsed = 0;
+  private hudEmitAccum = 0;
+  private disposed = false;
+
+  // Online Multiplayer State
+  private isMultiplayer = false;
+  private mpClient: MultiplayerClient | null = null;
+  private mpUnsub: (() => void) | null = null;
+  private mpRoom: RoomSnapshot | null = null;
+  private mpPlayerId: string | null = null;
+  private mpTeam: TeamId = 'alpha';
+  private mpAlive = true;
+  private mpRespawnTimer = 0;
+  private mpTeamScores = { alpha: 0, bravo: 0 };
+  private mpTimeRemaining = 600;
+  private mpCapturePoints: CapturePointNetState[] = [];
+  private mpKillfeed: KillFeedEntry[] = [];
+  private mpChatMessages: ChatMessagePayload[] = [];
+  private mpSyncAccum = 0;
+  private remotePlayers = new Map<string, RemotePlayerActor>();
+
+  constructor(
+    container: HTMLElement,
+    settings: GameSettings,
+    callbacks: EngineCallbacks
+  ) {
+    this.container = container;
+    this.settings = { ...settings };
+    this.callbacks = callbacks;
+    this.audio = new SpatialAudioEngine(this.settings);
+    this.isSoftwareGl = this.detectSoftwareWebGL();
+
+    this.initThreeScene();
+    this.bindInput();
+  }
+
+  private detectSoftwareWebGL(): boolean {
+    try {
+      const probeCanvas = document.createElement('canvas');
+      const gl = probeCanvas.getContext('webgl2');
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    } catch {
+      return true;
+    }
+  }
+
+  private initThreeScene(): void {
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setSize(width, height);
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
+    );
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.shadowMap.enabled =
+      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const canvas = this.renderer.domElement;
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+    this.container.appendChild(canvas);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x526166);
+    this.scene.fog = new THREE.FogExp2(0x526166, 0.0085);
+
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov, width / height, 0.06, 540);
+    this.scene.add(this.camera);
+
+    this.skyDome = createSkyDome();
+    this.scene.add(this.skyDome.mesh);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    this.hemiLight = new THREE.HemisphereLight(0x9cb3bd, 0x2d3324, 0.78);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(0xffebd2, 1.9);
+    this.keyLight.position.set(60, 85, 35);
+    this.keyLight.castShadow =
+      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    this.keyLight.shadow.mapSize.set(
+      this.settings.graphicsQuality === 'high' ? 2048 : 1024,
+      this.settings.graphicsQuality === 'high' ? 2048 : 1024
+    );
+    this.keyLight.shadow.camera.near = 10;
+    this.keyLight.shadow.camera.far = 230;
+    const d = 64;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.025;
+    this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
+
+    this.flashlight = new THREE.SpotLight(0xfff4d6, 0, 58, Math.PI / 5.2, 0.42, 1.3);
+    this.flashlight.position.set(0.14, -0.08, -0.2);
+    this.flashlight.target.position.set(0, -0.2, -16);
+    this.camera.add(this.flashlight);
+    this.camera.add(this.flashlight.target);
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createGameTextures(maxAniso);
+
+    this.footprintGeo.rotateX(-Math.PI / 2);
+    this.footprintMat = new THREE.MeshBasicMaterial({
+      map: this.textures.bootPrint,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+
+    this.loadMapGeometry('forest_frontier', MISSIONS[0].ewZones);
+
+    this.fpRig = createFirstPersonRig(this.textures, this.activeLoadout);
+    this.camera.add(this.fpRig.root);
+
+    this.reconDroneModel = createDroneModel(false, false);
+    this.reconDroneModel.root.visible = false;
+    this.scene.add(this.reconDroneModel.root);
+
+    this.fpvDroneModel = createDroneModel(false, true);
+    this.fpvDroneModel.root.visible = false;
+    this.scene.add(this.fpvDroneModel.root);
+
+    this.heliModel = createHelicopterModel(this.textures);
+    this.heliModel.root.visible = false;
+    this.scene.add(this.heliModel.root);
+
+    const dustCount = 320;
+    const dustPos = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
+      dustPos[i * 3] = (Math.random() - 0.5) * 40;
+      dustPos[i * 3 + 1] = Math.random() * 8;
+      dustPos[i * 3 + 2] = (Math.random() - 0.5) * 40;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    this.dustPoints = new THREE.Points(
+      dustGeo,
+      new THREE.PointsMaterial({
+        map: this.textures.dustMote,
+        color: 0xd6ded0,
+        size: 0.14,
+        transparent: true,
+        opacity: 0.38,
+        alphaTest: 0.01,
+        depthWrite: false,
+      })
+    );
+    this.scene.add(this.dustPoints);
+
+    const rainCount = this.settings.graphicsQuality === 'low' ? 600 : 1500;
+    const rainPos = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      rainPos[i * 3] = (Math.random() - 0.5) * 34;
+      rainPos[i * 3 + 1] = Math.random() * 18;
+      rainPos[i * 3 + 2] = (Math.random() - 0.5) * 34;
+    }
+    const rainGeo = new THREE.BufferGeometry();
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+    this.rainPoints = new THREE.Points(
+      rainGeo,
+      new THREE.PointsMaterial({
+        map: this.textures.rainStreak,
+        color: 0xb6cad4,
+        size: 0.32,
+        transparent: true,
+        opacity: 0.56,
+        alphaTest: 0.01,
+        depthWrite: false,
+      })
+    );
+    this.scene.add(this.rainPoints);
+
+    const snowCount = this.settings.graphicsQuality === 'low' ? 650 : 1400;
+    const snowPos = new Float32Array(snowCount * 3);
+    for (let i = 0; i < snowCount; i++) {
+      snowPos[i * 3] = (Math.random() - 0.5) * 36;
+      snowPos[i * 3 + 1] = Math.random() * 18;
+      snowPos[i * 3 + 2] = (Math.random() - 0.5) * 36;
+    }
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    this.snowPoints = new THREE.Points(
+      snowGeo,
+      new THREE.PointsMaterial({
+        map: this.textures.snowFlake,
+        color: 0xf0f6ff,
+        size: 0.24,
+        transparent: true,
+        opacity: 0.78,
+        alphaTest: 0.01,
+        depthWrite: false,
+      })
+    );
+    this.snowPoints.visible = false;
+    this.scene.add(this.snowPoints);
+
+    this.configurePostProcessing(width, height);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+  }
+
+  private loadMapGeometry(
+    mapId: MapBiomeId,
+    ewZonesOverride?: { id: string; x: number; z: number }[]
+  ): void {
+    if (this.terrainMesh) {
+      this.scene.remove(this.terrainMesh);
+      this.terrainMesh.geometry.dispose();
+      (this.terrainMesh.material as THREE.Material).dispose();
+      this.terrainMesh = null;
+    }
+    if (this.worldGroup) {
+      this.scene.remove(this.worldGroup);
+      disposeObject3D(this.worldGroup);
+      this.worldGroup = null;
+    }
+
+    this.currentMapId = mapId;
+    this.loadedEwKey = (ewZonesOverride ?? []).map((z) => `${z.id}@${z.x},${z.z}`).join('|');
+    setActiveMapId(mapId);
+
+    const terrainSegs = this.settings.graphicsQuality === 'low' ? 120 : 185;
+    this.terrainMesh = createTerrainMesh(this.textures, terrainSegs, mapId);
+    this.scene.add(this.terrainMesh);
+
+    const env = buildMapEnvironment(
+      mapId,
+      this.scene,
+      this.textures,
+      this.settings.graphicsQuality,
+      this.isSoftwareGl,
+      ewZonesOverride
+    );
+    this.worldGroup = env.worldGroup;
+    this.collisions = env.collisions;
+    this.initialBoxMaxY = this.collisions.boxes.map((b) => b.maxY);
+    this.initialCylinderRad = this.collisions.cylinders.map((c) => c.radius);
+    if (this.navGrid) {
+      this.navGrid.rebuild(this.collisions, mapId);
+    } else {
+      this.navGrid = new NavGrid(this.collisions, mapId);
+    }
+    this.jammerNodes = env.jammerNodes;
+    this.windUniforms = env.windUniforms;
+    this.evacFlarePos = env.evacFlarePos;
+    this.wreckPositions = env.wreckPositions;
+    this.lodObjects = env.lodObjects;
+  }
+
+  private configurePostProcessing(width: number, height: number): void {
+    if (this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+      this.ssaoPass = null;
+      this.bloomPass = null;
+    }
+
+    if (this.isSoftwareGl || this.settings.graphicsQuality === 'low') {
+      return;
+    }
+
+    const composer = new EffectComposer(this.renderer);
+    composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    composer.setSize(width, height);
+
+    const renderPass = new RenderPass(this.scene, this.camera);
+    composer.addPass(renderPass);
+
+    if (this.settings.graphicsQuality === 'high') {
+      const ssaoPass = new SSAOPass(this.scene, this.camera, width, height);
+      ssaoPass.kernelRadius = 6.5;
+      ssaoPass.minDistance = 0.0025;
+      ssaoPass.maxDistance = 0.15;
+      composer.addPass(ssaoPass);
+      this.ssaoPass = ssaoPass;
+    }
+
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.42,
+      0.55,
+      0.74
+    );
+    composer.addPass(bloomPass);
+    this.bloomPass = bloomPass;
+
+    const outputPass = new OutputPass();
+    composer.addPass(outputPass);
+
+    this.composer = composer;
+  }
+
+  private resetWorldInteractables(): void {
+    for (let i = 0; i < this.collisions.boxes.length; i++) {
+      this.collisions.boxes[i].maxY = this.initialBoxMaxY[i];
+    }
+    for (let i = 0; i < this.collisions.cylinders.length; i++) {
+      this.collisions.cylinders[i].radius = this.initialCylinderRad[i];
+    }
+    for (let i = 0; i < this.collisions.destructibles.length; i++) {
+      const d = this.collisions.destructibles[i];
+      d.destroyed = false;
+      d.hp = d.maxHp;
+      d.mesh.visible = true;
+    }
+    for (let i = 0; i < this.collisions.doors.length; i++) {
+      const door = this.collisions.doors[i];
+      door.isOpen = false;
+      door.currentYaw = door.closedYaw;
+      door.pivot.rotation.y = door.closedYaw;
+    }
+    this.navGrid.rebuild(this.collisions, this.currentMapId);
+  }
+
+  public startMission(missionIndex: number, save?: SaveProgress): void {
+    const clampedIdx = Math.max(0, Math.min(MISSIONS.length - 1, missionIndex));
+    const m = MISSIONS[clampedIdx];
+    this.startOperation(
+      {
+        mode: 'campaign',
+        mapId: m.mapId,
+        missionIndex: clampedIdx,
+        weather: m.weather,
+        timeOfDay: m.timeOfDay,
+      },
+      save
+    );
+  }
+
+  public startOperation(req: LaunchRequest, save?: SaveProgress, preserveMultiplayer = false): void {
+    if (!preserveMultiplayer) {
+      this.cleanupMultiplayerBindings();
+      this.isMultiplayer = false;
+    }
+    if (save) {
+      this.activeLoadout = { ...save.activeLoadout };
+      this.squadRoster = save.squadRoster.map((s) => ({ ...s }));
+      this.activeSquadIds = [...save.activeSquadIds];
+    }
+
+    this.gameMode = req.mode;
+    if (req.mode === 'campaign') {
+      const clampedIdx = Math.max(0, Math.min(MISSIONS.length - 1, req.missionIndex));
+      this.mission = MISSIONS[clampedIdx];
+    } else {
+      this.mission = buildDynamicOpMission(req.mode, req.mapId, req.weather, req.timeOfDay);
+    }
+
+    this.activeWeather = req.weather ?? this.mission.weather;
+    this.activeTimeOfDay = req.timeOfDay ?? this.mission.timeOfDay;
+    this.stageIndex = 0;
+    this.stageHoldTimer = 0;
+    this.missionTimer = 0;
+    this.missionEnded = false;
+    this.paused = false;
+
+    this.clearDynamicEntities();
+    const wantedEwKey = this.mission.ewZones.map((z) => `${z.id}@${z.x},${z.z}`).join('|');
+    if (this.mission.mapId !== this.currentMapId || wantedEwKey !== this.loadedEwKey) {
+      this.loadMapGeometry(this.mission.mapId, this.mission.ewZones);
+    } else {
+      this.resetWorldInteractables();
+    }
+
+    // Rebuild first-person viewmodel to reflect activeLoadout (weapon, optic, uniform)
+    this.camera.remove(this.fpRig.root);
+    disposeObject3D(this.fpRig.root);
+    this.fpRig = createFirstPersonRig(this.textures, this.activeLoadout);
+    this.camera.add(this.fpRig.root);
+
+    this.playerPos.set(
+      this.mission.startX,
+      walkableHeightAt(this.mission.startX, this.mission.startZ, 50, this.collisions).y,
+      this.mission.startZ
+    );
+    this.lastFootprintPos.copy(this.playerPos);
+    this.playerVel.set(0, 0, 0);
+    this.playerYaw = this.mission.startYaw;
+    this.playerPitch = 0;
+    this.stance = 'stand';
+    this.eyeHeight = 1.68;
+    this.hp = 100;
+    this.maxHp = 100;
+
+    const primarySpec = PRIMARY_WEAPONS[this.activeLoadout.primary];
+    const secondarySpec = SECONDARY_WEAPONS[this.activeLoadout.secondary];
+    const vestSpec = VESTS[this.activeLoadout.vest];
+    const helmetSpec = HELMETS[this.activeLoadout.helmet];
+    const packSpec = BACKPACKS[this.activeLoadout.backpack];
+    const charStats = this.activeLoadout.character
+      ? computeCharacterStats(this.activeLoadout.character)
+      : null;
+
+    this.maxArmor = charStats ? charStats.armor : vestSpec.maxArmor + helmetSpec.armorBonus;
+    this.armor = this.maxArmor;
+    this.stamina = 100;
+    this.lastZoneReported = getZoneNameAt(this.playerPos.x, this.playerPos.z, this.mission.mapId);
+
+    this.weaponSlot = 'rifle';
+    this.fireMode = primarySpec.id === 'svd' ? 'single' : 'auto';
+    const extraMags = charStats ? Math.max(packSpec.extraMags, charStats.extraMags) : packSpec.extraMags;
+    const extraMedkits = charStats ? Math.max(packSpec.extraMedkits, charStats.extraMedkits) : packSpec.extraMedkits;
+    this.rifleMag = primarySpec.magSize;
+    this.rifleReserve = primarySpec.reserve + extraMags * primarySpec.magSize;
+    this.pistolMag = secondarySpec.magSize;
+    this.pistolReserve = secondarySpec.reserve + extraMags * secondarySpec.magSize;
+    this.grenadeCount = 2 + packSpec.extraGrenades;
+    this.medkitCount = 2 + extraMedkits;
+    this.grenadeThrowTimer = 0;
+    this.medkitAnimTimer = 0;
+    this.inspectTimer = 0;
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.reloadBoltDone = false;
+    this.isSprinting = false;
+    this.isAiming = false;
+    this.flashlightOn = this.activeTimeOfDay === 'night';
+    this.nvgActive = false;
+    this.flashlight.intensity = this.flashlightOn ? 8.5 : 0;
+    this.damageDirectionAngle = null;
+    this.shakeIntensity = 0;
+    this.cameraRoll = 0;
+    this.lightningTimer = 7 + Math.random() * 6;
+    this.lightningFlash = 0;
+    this.squadCalloutCooldown = 0;
+    this.dokHealCooldown = 0;
+    this.heliApproachProgress = 0;
+
+    this.cameraMode = 'fps';
+    this.activeVehicle = null;
+    this.droneBattery = 100;
+    this.fpvCooldown = 0;
+    this.droneCriticalLossTimer = 0;
+    this.reconDroneModel.root.visible = false;
+    this.fpvDroneModel.root.visible = false;
+    this.heliModel.root.visible = false;
+    this.fpRig.root.visible = true;
+    this.fpRig.rifleGroup.visible = true;
+    this.fpRig.pistolGroup.visible = false;
+    this.fpRig.tabletGroup.visible = false;
+    this.fpRig.grenadeGroup.visible = false;
+    this.fpRig.medkitGroup.visible = false;
+    this.fpRig.rifleMag.position.set(0, 0, 0);
+    this.fpRig.rifleMag.rotation.set(0, 0, 0);
+
+    this.squadCommand = 'follow';
+    this.squadWaypoint = null;
+    this.radioLog = [];
+    this.kills = 0;
+    this.headshots = 0;
+    this.dronesDestroyed = 0;
+    this.jammersDisabled = 0;
+    this.vehiclesDrivenMeters = 0;
+    this.survivorsRescued = 0;
+    this.xpEarnedSession = 0;
+    this.sideObjectiveDone = false;
+    this.choiceMade = null;
+    this.activeChoice = null;
+    this.choiceTriggered = false;
+    this.activeEventBanner = null;
+    this.eventBannerTimer = 0;
+    this.randomEventTimer = 26;
+    this.survivalWave = 0;
+    this.modeScore = 0;
+    this.convoyHp = null;
+    this.convoyProgress = null;
+    this.convoyVehicle = null;
+    this.convoyAmbushStage = 0;
+    this.baseHp = null;
+    this.defenseWave = 0;
+    this.defenseWaveDelay = 0;
+    this.freeroamSpawnTimer = 14;
+    this.trainingTargetsHit = 0;
+
+    this.applyWeatherPreset();
+
+    this.jammerNodes.forEach((node) => {
+      node.visible = false;
+    });
+    this.ewZones = this.mission.ewZones.map((ez) => {
+      const node = this.jammerNodes.get(ez.id);
+      if (node) {
+        node.visible = true;
+        const beacon = node.getObjectByName('beacon') as THREE.Mesh | undefined;
+        if (beacon) (beacon.material as THREE.MeshBasicMaterial).color.setHex(0xff3b30);
+        const ring = node.getObjectByName('waveRing') as THREE.Mesh | undefined;
+        if (ring) ring.visible = true;
+      }
+      return { ...ez, disabled: false };
+    });
+
+    this.spawnMissionPickups();
+    if (!this.isMultiplayer) {
+      if (this.gameMode === 'campaign' && this.mission.mapId === 'ruined_city') {
+        this.spawnSurvivorNpc('kedr-2', 'Кедр-2', -32, 24);
+      }
+      this.spawnVehiclesForMap();
+      this.spawnSquad();
+      this.setupGameModeEntities();
+      this.activateStage(0);
+    } else {
+      this.spawnVehiclesForMap();
+      if (this.mpRoom?.mode === 'coop_defense' || this.mpRoom?.mode === 'coop_patrol') {
+        this.setupGameModeEntities();
+      }
+    }
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    if (!this.frameId) {
+      this.lastTime = performance.now();
+      this.tick();
+    }
+  }
+
+  public startMultiplayerMatch(
+    room: RoomSnapshot,
+    yourPlayerId: string,
+    spawn: { x: number; y: number; z: number; yaw: number },
+    save: SaveProgress,
+    client: MultiplayerClient
+  ): void {
+    this.cleanupMultiplayerBindings();
+    this.isMultiplayer = true;
+    this.mpClient = client;
+    this.mpRoom = room;
+    this.mpPlayerId = yourPlayerId;
+    const me = room.players.find((p) => p.id === yourPlayerId);
+    this.mpTeam = me?.team ?? 'alpha';
+    this.mpAlive = true;
+    this.mpRespawnTimer = 0;
+    this.mpTeamScores = { ...room.teamScores };
+    this.mpTimeRemaining = room.matchTimeRemaining;
+    this.mpCapturePoints = room.capturePoints.map((c) => ({ ...c }));
+    this.mpKillfeed = [];
+    this.mpChatMessages = [];
+    this.mpSyncAccum = 0;
+
+    const mapMeta = MAPS_CATALOG.find((m) => m.id === room.mapId) ?? MAPS_CATALOG[0];
+    const mappedMode: GameModeId =
+      room.mode === 'coop_defense'
+        ? 'defense'
+        : room.mode === 'coop_patrol'
+        ? 'freeroam'
+        : 'freeroam';
+
+    this.startOperation(
+      {
+        mode: mappedMode,
+        mapId: room.mapId,
+        missionIndex: 99,
+        weather: mapMeta.defaultWeather,
+        timeOfDay: mapMeta.defaultTime,
+      },
+      save,
+      true
+    );
+
+    const groundY = walkableHeightAt(spawn.x, spawn.z, 50, this.collisions).y;
+    this.playerPos.set(spawn.x, groundY, spawn.z);
+    this.playerYaw = spawn.yaw;
+    this.playerPitch = 0;
+
+    // Apply initial door & pickup state
+    Object.entries(room.doors).forEach(([doorId, isOpen]) => {
+      this.applyNetworkDoorState(doorId, isOpen);
+    });
+    room.collectedPickups.forEach((pid) => {
+      this.applyNetworkPickupState(pid, true);
+    });
+
+    this.pushRadio(
+      'ШТАБ',
+      'Онлайн',
+      `Сервер «${room.name}» · Режим: ${room.mode.toUpperCase()} · [T] Чат · [K] Микрофон · [Tab] Таблица`,
+      'command'
+    );
+
+    this.mpUnsub = client.subscribe({
+      onRoomUpdated: (updated) => {
+        this.mpRoom = updated;
+        const myEntry = updated.players.find((p) => p.id === this.mpPlayerId);
+        if (myEntry) this.mpTeam = myEntry.team;
+      },
+      onWorldSnapshot: (snap) => {
+        this.mpTeamScores = snap.teamScores;
+        this.mpTimeRemaining = snap.matchTimeRemaining;
+        this.mpCapturePoints = snap.capturePoints;
+        this.syncRemotePlayersFromSnapshot(snap.players);
+      },
+      onPlayerFired: (ev) => {
+        if (ev.playerId === this.mpPlayerId) return;
+        const rp = this.remotePlayers.get(ev.playerId);
+        const origin = new THREE.Vector3(ev.ox, ev.oy, ev.oz);
+        const dir = new THREE.Vector3(ev.dx, ev.dy, ev.dz).normalize();
+        const isFriendly =
+          this.mpRoom?.mode !== 'ffa' &&
+          (this.mpRoom?.mode === 'coop_defense' ||
+            this.mpRoom?.mode === 'coop_patrol' ||
+            rp?.team === this.mpTeam);
+        this.spawnTracer(origin, dir, 155, isFriendly, 0);
+        this.audio.playGunshot(ev.weaponId, origin, 0.96);
+        if (rp) {
+          rp.muzzleTimer = 0.055;
+          rp.rig.muzzleFlash.visible = true;
+        }
+      },
+      onPlayerDamaged: (ev) => {
+        if (ev.targetId === this.mpPlayerId) {
+          this.hp = Math.max(0, ev.hp);
+          this.armor = Math.max(0, ev.armor);
+          this.damageFlashTimer = 0.42;
+          const worldAngle = Math.atan2(
+            ev.sourceX - this.playerPos.x,
+            ev.sourceZ - this.playerPos.z
+          );
+          this.damageDirectionAngle = worldAngle + this.playerYaw;
+        }
+      },
+      onPlayerKilled: (ev) => {
+        this.mpKillfeed.unshift({
+          id: `kf-${Date.now()}-${Math.random()}`,
+          attackerCallsign: ev.attackerCallsign,
+          attackerTeam: ev.attackerTeam,
+          victimCallsign: ev.victimCallsign,
+          victimTeam: ev.victimTeam,
+          weaponId: ev.weaponId,
+          isHeadshot: ev.isHeadshot,
+          timestamp: Date.now(),
+        });
+        if (this.mpKillfeed.length > 6) this.mpKillfeed.length = 6;
+
+        if (ev.attackerId === this.mpPlayerId) {
+          this.kills += 1;
+          if (ev.isHeadshot) this.headshots += 1;
+          this.xpEarnedSession += ev.isHeadshot ? 125 : 100;
+        }
+        if (ev.victimId === this.mpPlayerId) {
+          this.mpAlive = false;
+          this.mpRespawnTimer = ev.respawnDelaySec;
+          this.hp = 0;
+          this.isAiming = false;
+          if (this.activeVehicle) this.exitVehicle();
+          this.cameraMode = 'fps';
+          this.pushRadio('ШТАБ', 'Статус', `Вы выбыли (${ev.attackerCallsign}). Возрождение через ${ev.respawnDelaySec}с.`, 'alert');
+        } else {
+          this.pushRadio(
+            ev.attackerCallsign,
+            ev.isHeadshot ? 'В голову' : 'Ликвидация',
+            `Нейтрализован ${ev.victimCallsign}`,
+            'event'
+          );
+        }
+      },
+      onPlayerRespawned: (ev) => {
+        if (ev.playerId === this.mpPlayerId) {
+          const gy = walkableHeightAt(ev.x, ev.z, 50, this.collisions).y;
+          this.playerPos.set(ev.x, gy, ev.z);
+          this.playerVel.set(0, 0, 0);
+          this.playerYaw = ev.yaw;
+          this.playerPitch = 0;
+          this.hp = ev.hp;
+          this.armor = ev.armor;
+          this.mpAlive = true;
+          this.mpRespawnTimer = 0;
+          const pSpec = PRIMARY_WEAPONS[this.activeLoadout.primary];
+          const sSpec = SECONDARY_WEAPONS[this.activeLoadout.secondary];
+          this.rifleMag = pSpec.magSize;
+          this.rifleReserve = pSpec.reserve;
+          this.pistolMag = sSpec.magSize;
+          this.pistolReserve = sSpec.reserve;
+          this.pushRadio('ШТАБ', 'Возрождение', 'Вы вернулись в бой!', 'command');
+        } else {
+          const rp = this.remotePlayers.get(ev.playerId);
+          if (rp) {
+            rp.alive = true;
+            rp.hp = ev.hp;
+            rp.pos.set(ev.x, walkableHeightAt(ev.x, ev.z, 50, this.collisions).y, ev.z);
+            rp.targetPos.copy(rp.pos);
+          }
+        }
+      },
+      onDoorUpdated: (ev) => {
+        this.applyNetworkDoorState(ev.doorId, ev.isOpen);
+      },
+      onPickupUpdated: (ev) => {
+        this.applyNetworkPickupState(ev.pickupId, ev.collected);
+      },
+      onChatMessage: (msg) => {
+        this.mpChatMessages = [...this.mpChatMessages.slice(-29), msg];
+        this.pushRadio(msg.senderCallsign, msg.channel === 'team' ? 'Отряд' : 'Общий', msg.text, 'normal');
+      },
+      onMatchEnded: (res) => {
+        this.missionEnded = true;
+        this.audio.updateVehicleAudio(null, 0);
+        if (document.pointerLockElement) document.exitPointerLock();
+        this.callbacks.onMissionComplete({
+          ...this.buildCompletionStats(150),
+          title: `${room.name} — ${res.reason}`,
+        });
+      },
+    });
+  }
+
+  private cleanupMultiplayerBindings(): void {
+    this.mpUnsub?.();
+    this.mpUnsub = null;
+    this.mpClient = null;
+    this.remotePlayers.forEach((rp) => {
+      this.scene.remove(rp.rig.root);
+      this.scene.remove(rp.nameSprite);
+      disposeObject3D(rp.rig.root);
+      rp.nameSprite.material.map?.dispose();
+      rp.nameSprite.material.dispose();
+    });
+    this.remotePlayers.clear();
+  }
+
+  private createCallsignSprite(callsign: string, isAlly: boolean): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 56;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = 'rgba(10, 15, 12, 0.78)';
+      ctx.fillRect(10, 8, 236, 40);
+      ctx.strokeStyle = isAlly ? '#6fcf97' : '#eb5757';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(10, 8, 236, 40);
+      ctx.fillStyle = isAlly ? '#e8f5ec' : '#ffd2d2';
+      ctx.font = 'bold 21px "Public Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(callsign.slice(0, 16), 128, 29);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: true,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(1.65, 0.36, 1);
+    return sprite;
+  }
+
+  private syncRemotePlayersFromSnapshot(list: RemotePlayerTransform[]): void {
+    const seen = new Set<string>();
+    const isCoop = this.mpRoom?.mode === 'coop_defense' || this.mpRoom?.mode === 'coop_patrol';
+    const isFfa = this.mpRoom?.mode === 'ffa';
+
+    for (const p of list) {
+      if (p.id === this.mpPlayerId) continue;
+      seen.add(p.id);
+      const isAlly = isCoop || (!isFfa && p.team === this.mpTeam);
+      const charKey = p.loadout.character ? characterFingerprint(p.loadout.character) : '';
+      const loadoutKey = `${p.loadout.uniform}:${p.loadout.helmet}:${p.loadout.vest}:${p.loadout.primary}:${p.loadout.optic}:${charKey}:${isAlly}`;
+      let actor = this.remotePlayers.get(p.id);
+      if (!actor || actor.loadoutKey !== loadoutKey) {
+        if (actor) {
+          this.scene.remove(actor.rig.root);
+          this.scene.remove(actor.nameSprite);
+          disposeObject3D(actor.rig.root);
+          actor.nameSprite.material.map?.dispose();
+          actor.nameSprite.material.dispose();
+        }
+        const uniformSpec = UNIFORMS[p.loadout.uniform] ?? UNIFORMS.woodland;
+        const accent = isAlly ? 0x58984c : 0x99352f;
+        const rig = createSoldierRig(isAlly, uniformSpec.shirtColor, accent, this.textures, 'assault', {
+          helmet: p.loadout.helmet,
+          vest: p.loadout.vest,
+          backpack: p.loadout.backpack,
+          weapon: p.loadout.primary,
+          optic: p.loadout.optic,
+          character: p.loadout.character,
+        });
+        const nameSprite = this.createCallsignSprite(p.callsign, isAlly);
+        rig.root.position.set(p.x, p.y, p.z);
+        nameSprite.position.set(p.x, p.y + 2.15, p.z);
+        this.scene.add(rig.root);
+        this.scene.add(nameSprite);
+        actor = {
+          id: p.id,
+          callsign: p.callsign,
+          team: p.team,
+          rig,
+          nameSprite,
+          pos: new THREE.Vector3(p.x, p.y, p.z),
+          targetPos: new THREE.Vector3(p.x, p.y, p.z),
+          yaw: p.yaw,
+          targetYaw: p.yaw,
+          pitch: p.pitch,
+          targetPitch: p.pitch,
+          stance: p.stance,
+          animMode: p.animMode,
+          weaponSlot: p.weaponSlot,
+          alive: p.alive,
+          hp: p.hp,
+          maxHp: p.maxHp,
+          phase: Math.random() * 6,
+          muzzleTimer: 0,
+          loadoutKey,
+        };
+        this.remotePlayers.set(p.id, actor);
+      }
+
+      actor.callsign = p.callsign;
+      actor.team = p.team;
+      actor.targetPos.set(p.x, p.y, p.z);
+      actor.targetYaw = p.yaw + Math.PI;
+      actor.targetPitch = p.pitch;
+      actor.stance = p.stance;
+      actor.animMode = p.animMode;
+      actor.weaponSlot = p.weaponSlot;
+      actor.alive = p.alive;
+      actor.hp = p.hp;
+      actor.maxHp = p.maxHp;
+    }
+
+    for (const [id, rp] of this.remotePlayers.entries()) {
+      if (!seen.has(id)) {
+        this.scene.remove(rp.rig.root);
+        this.scene.remove(rp.nameSprite);
+        disposeObject3D(rp.rig.root);
+        rp.nameSprite.material.map?.dispose();
+        rp.nameSprite.material.dispose();
+        this.remotePlayers.delete(id);
+      }
+    }
+  }
+
+  private updateRemotePlayers(dt: number): void {
+    this.remotePlayers.forEach((rp) => {
+      if (rp.muzzleTimer > 0) {
+        rp.muzzleTimer -= dt;
+        if (rp.muzzleTimer <= 0) rp.rig.muzzleFlash.visible = false;
+      }
+
+      const prevX = rp.pos.x;
+      const prevZ = rp.pos.z;
+      rp.pos.lerp(rp.targetPos, Math.min(1, dt * 16));
+      rp.yaw = lerpAngle(rp.yaw, rp.targetYaw, 16, dt);
+      rp.pitch = THREE.MathUtils.damp(rp.pitch, rp.targetPitch, 14, dt);
+
+      rp.rig.root.position.copy(rp.pos);
+      rp.rig.root.rotation.y = rp.yaw;
+
+      const moveDist = Math.hypot(rp.pos.x - prevX, rp.pos.z - prevZ) / Math.max(0.001, dt);
+      if (rp.animMode === 'run') rp.phase += dt * 11;
+      else if (rp.animMode === 'walk' || moveDist > 0.6) rp.phase += dt * 7;
+
+      const mode = !rp.alive ? 'downed' : rp.animMode;
+      animateSoldierRig(rp.rig, mode, rp.phase, rp.pitch, dt, 0);
+
+      rp.nameSprite.visible = rp.alive && rp.pos.distanceTo(this.playerPos) < 42;
+      rp.nameSprite.position.set(rp.pos.x, rp.pos.y + (rp.stance === 'crouch' ? 1.72 : 2.15), rp.pos.z);
+    });
+  }
+
+  private applyNetworkDoorState(doorId: string, isOpen: boolean): void {
+    const door = this.collisions.doors.find((d) => d.id === doorId);
+    if (!door || door.isOpen === isOpen) return;
+    door.isOpen = isOpen;
+    const box = this.collisions.boxes[door.colliderIndex];
+    if (door.isOpen) {
+      this.navGrid.markBox(box, 0);
+      box.maxY = -100;
+    } else {
+      box.maxY = this.initialBoxMaxY[door.colliderIndex];
+      this.navGrid.markBox(box, 1);
+    }
+    this.audio.playDoorToggle(door.hingePos);
+  }
+
+  private applyNetworkPickupState(pickupId: string, collected: boolean): void {
+    const p = this.pickups.find((pk) => pk.id === pickupId);
+    if (!p) return;
+    p.collected = collected;
+    if (collected) {
+      this.scene.remove(p.mesh);
+    } else if (!p.mesh.parent) {
+      this.scene.add(p.mesh);
+    }
+  }
+
+  private clearDynamicEntities(): void {
+    this.squad.forEach((s) => this.scene.remove(s.rig.root));
+    this.enemies.forEach((e) => this.scene.remove(e.rig.root));
+    this.allyPatrols.forEach((a) => this.scene.remove(a.rig.root));
+    this.vehicles.forEach((v) => this.scene.remove(v.model.root));
+    this.rescueSurvivors.forEach((sv) => this.scene.remove(sv.rig.root));
+    this.steelTargets.forEach((st) => this.scene.remove(st.root));
+    this.enemyDrones.forEach((d) => this.scene.remove(d.model.root));
+    this.pickups.forEach((p) => this.scene.remove(p.mesh));
+    this.tracers.forEach((t) => this.scene.remove(t.mesh));
+    this.casings.forEach((c) => this.scene.remove(c.mesh));
+    this.grenades.forEach((g) => this.scene.remove(g.mesh));
+    this.debris.forEach((db) => this.scene.remove(db.mesh));
+    this.smokes.forEach((sm) => {
+      this.scene.remove(sm.sprite);
+      sm.sprite.material.dispose();
+    });
+    this.sparks.forEach((sp) => {
+      this.scene.remove(sp.sprite);
+      sp.sprite.material.dispose();
+    });
+    this.explosionLights.forEach((el) => this.scene.remove(el.light));
+    this.shockwaves.forEach((sw) => {
+      this.scene.remove(sw.mesh);
+      sw.mesh.geometry.dispose();
+      (sw.mesh.material as THREE.Material).dispose();
+    });
+    this.scorches.forEach((sc) => {
+      this.scene.remove(sc);
+      sc.geometry.dispose();
+      (sc.material as THREE.Material).dispose();
+    });
+    this.footprints.forEach((fp) => this.scene.remove(fp));
+    this.remotePlayers.forEach((rp) => {
+      this.scene.remove(rp.rig.root);
+      this.scene.remove(rp.nameSprite);
+      disposeObject3D(rp.rig.root);
+      rp.nameSprite.material.map?.dispose();
+      rp.nameSprite.material.dispose();
+    });
+    this.remotePlayers.clear();
+
+    this.squad = [];
+    this.enemies = [];
+    this.allyPatrols = [];
+    this.vehicles = [];
+    this.activeVehicle = null;
+    this.rescueSurvivors = [];
+    this.steelTargets = [];
+    this.capturePoints = [];
+    this.convoyVehicle = null;
+    this.enemyDrones = [];
+    this.pickups = [];
+    this.tracers = [];
+    this.casings = [];
+    this.grenades = [];
+    this.debris = [];
+    this.smokes = [];
+    this.sparks = [];
+    this.explosionLights = [];
+    this.shockwaves = [];
+    this.scorches = [];
+    this.footprints = [];
+  }
+
+  private applyWeatherPreset(): void {
+    const w = this.activeWeather;
+    const isNight = this.activeTimeOfDay === 'night';
+    if (w === 'clear') {
+      this.baseTopColor.setHex(isNight ? 0x0b121c : 0x2c5678);
+      this.baseHorizonColor.setHex(isNight ? 0x162230 : 0x8aa2b0);
+      this.baseSunColor.setHex(isNight ? 0xa2b8d4 : 0xfff0cc);
+      this.baseFogColor.setHex(isNight ? 0x121c26 : 0x8096a3);
+      this.scene.fog = new THREE.FogExp2(this.baseFogColor.getHex(), isNight ? 0.0085 : 0.0046);
+      this.skyDome.uniforms.uCloudCover.value = 0.16;
+      this.keyLight.color.setHex(isNight ? 0x8ba8cc : 0xfff1d4);
+      this.keyLight.intensity = isNight ? 0.42 : 2.15;
+      this.baseHemiIntensity = isNight ? 0.34 : 0.9;
+      this.windUniforms.uWind.value = 0.65;
+    } else if (w === 'mist') {
+      this.baseTopColor.setHex(isNight ? 0x0c131a : 0x3a4d57);
+      this.baseHorizonColor.setHex(isNight ? 0x18232c : 0x6d7c7e);
+      this.baseSunColor.setHex(isNight ? 0x8fa6bd : 0xffe1b8);
+      this.baseFogColor.setHex(isNight ? 0x162028 : 0x6d7c7e);
+      this.scene.fog = new THREE.FogExp2(this.baseFogColor.getHex(), 0.0105);
+      this.skyDome.uniforms.uCloudCover.value = 0.38;
+      this.keyLight.color.setHex(isNight ? 0x869fb8 : 0xffe1b8);
+      this.keyLight.intensity = isNight ? 0.36 : 1.92;
+      this.baseHemiIntensity = isNight ? 0.3 : 0.8;
+      this.windUniforms.uWind.value = 0.95;
+    } else if (w === 'overcast') {
+      this.baseTopColor.setHex(isNight ? 0x0b1014 : 0x414c52);
+      this.baseHorizonColor.setHex(isNight ? 0x151d24 : 0x636e73);
+      this.baseSunColor.setHex(isNight ? 0x7f93a6 : 0xeaf0f2);
+      this.baseFogColor.setHex(isNight ? 0x141b21 : 0x636e73);
+      this.scene.fog = new THREE.FogExp2(this.baseFogColor.getHex(), 0.0078);
+      this.skyDome.uniforms.uCloudCover.value = 0.62;
+      this.keyLight.color.setHex(isNight ? 0x7b91a8 : 0xeaf0f2);
+      this.keyLight.intensity = isNight ? 0.34 : 1.68;
+      this.baseHemiIntensity = isNight ? 0.3 : 0.86;
+      this.windUniforms.uWind.value = 1.25;
+    } else if (w === 'rain') {
+      this.baseTopColor.setHex(isNight ? 0x090e12 : 0x283136);
+      this.baseHorizonColor.setHex(isNight ? 0x121920 : 0x465156);
+      this.baseSunColor.setHex(isNight ? 0x6a7e91 : 0xc8d8e0);
+      this.baseFogColor.setHex(isNight ? 0x11181e : 0x465156);
+      this.scene.fog = new THREE.FogExp2(this.baseFogColor.getHex(), 0.0102);
+      this.skyDome.uniforms.uCloudCover.value = 0.78;
+      this.keyLight.color.setHex(isNight ? 0x6a8096 : 0xc8d8e0);
+      this.keyLight.intensity = isNight ? 0.28 : 1.3;
+      this.baseHemiIntensity = isNight ? 0.26 : 0.72;
+      this.windUniforms.uWind.value = 1.7;
+    } else if (w === 'snow') {
+      this.baseTopColor.setHex(isNight ? 0x111924 : 0x4a5966);
+      this.baseHorizonColor.setHex(isNight ? 0x223040 : 0x8898a6);
+      this.baseSunColor.setHex(isNight ? 0x99b3cc : 0xdce8f2);
+      this.baseFogColor.setHex(isNight ? 0x1d2836 : 0x7d8d99);
+      this.scene.fog = new THREE.FogExp2(this.baseFogColor.getHex(), 0.0085);
+      this.skyDome.uniforms.uCloudCover.value = 0.72;
+      this.keyLight.color.setHex(isNight ? 0x8fa8c4 : 0xdce8f2);
+      this.keyLight.intensity = isNight ? 0.44 : 1.55;
+      this.baseHemiIntensity = isNight ? 0.36 : 0.92;
+      this.windUniforms.uWind.value = 1.45;
+    } else {
+      // storm
+      this.baseTopColor.setHex(isNight ? 0x080b0e : 0x1f252b);
+      this.baseHorizonColor.setHex(isNight ? 0x11171d : 0x373f45);
+      this.baseSunColor.setHex(isNight ? 0x5c6d7d : 0xb4c2cc);
+      this.baseFogColor.setHex(isNight ? 0x10161c : 0x373f45);
+      this.scene.fog = new THREE.FogExp2(this.baseFogColor.getHex(), 0.012);
+      this.skyDome.uniforms.uCloudCover.value = 0.9;
+      this.keyLight.color.setHex(isNight ? 0x607388 : 0xb4c2cc);
+      this.keyLight.intensity = isNight ? 0.24 : 1.1;
+      this.baseHemiIntensity = isNight ? 0.24 : 0.66;
+      this.windUniforms.uWind.value = 2.1;
+    }
+    this.skyDome.uniforms.uTopColor.value.copy(this.baseTopColor);
+    this.skyDome.uniforms.uHorizonColor.value.copy(this.baseHorizonColor);
+    this.skyDome.uniforms.uSunColor.value.copy(this.baseSunColor);
+    this.baseKeyLightIntensity = this.keyLight.intensity;
+    this.hemiLight.intensity = this.nvgActive ? Math.max(0.95, this.baseHemiIntensity * 2.1) : this.baseHemiIntensity;
+    this.renderer.toneMappingExposure = this.nvgActive ? 1.72 : 1.12;
+  }
+
+  private updateTimeOfDay(dt: number): void {
+    const p = Math.min(1, this.missionTimer / 360);
+    const tod = this.activeTimeOfDay;
+    let elev = 0.36;
+    let azim = 0.45;
+    let warmth = 0;
+
+    if (tod === 'dawn') {
+      elev = 0.16 + p * 0.28;
+      azim = 0.6 - p * 0.35;
+      warmth = Math.max(0, 1 - p * 1.4);
+    } else if (tod === 'day') {
+      elev = 0.56 - p * 0.1;
+      azim = 0.32 - p * 0.3;
+      warmth = p * 0.15;
+    } else if (tod === 'dusk') {
+      elev = Math.max(0.11, 0.28 - p * 0.16);
+      azim = -0.45 - p * 0.3;
+      warmth = 0.45 + p * 0.45;
+    } else {
+      // night
+      elev = 0.24;
+      azim = -0.6;
+      warmth = 0;
+    }
+
+    _v1.set(Math.sin(azim), elev, -Math.cos(azim)).normalize();
+    this.skyDome.uniforms.uSunDir.value.copy(_v1);
+
+    const warmTint = new THREE.Color(0xffb56b);
+    this.skyDome.uniforms.uHorizonColor.value.copy(this.baseHorizonColor).lerp(warmTint, warmth * 0.25);
+    this.skyDome.uniforms.uSunColor.value.copy(this.baseSunColor).lerp(warmTint, warmth * 0.35);
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.copy(this.baseFogColor).lerp(warmTint, warmth * 0.16);
+    }
+
+    const sunShadowY = Math.max(0.24, _v1.y) * 110;
+    this.keyLight.position.set(
+      this.playerPos.x + _v1.x * 85,
+      this.playerPos.y + sunShadowY,
+      this.playerPos.z + _v1.z * 85
+    );
+    this.keyLight.target.position.copy(this.playerPos);
+    this.keyLight.target.updateMatrixWorld();
+
+    if (this.activeWeather === 'storm') {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningTimer = 10 + Math.random() * 14;
+        this.lightningFlash = 0.28;
+        this.audio.playThunder();
+      }
+      if (this.lightningFlash > 0) {
+        this.lightningFlash = Math.max(0, this.lightningFlash - dt);
+        const pulse = this.lightningFlash > 0.14 ? 2.6 : 0.8;
+        this.keyLight.intensity = this.baseKeyLightIntensity + pulse;
+      } else {
+        this.keyLight.intensity = this.baseKeyLightIntensity;
+      }
+    }
+  }
+
+  private spawnSquad(): void {
+    const offsets = [
+      new THREE.Vector2(-3.4, -2.6),
+      new THREE.Vector2(3.4, -2.6),
+      new THREE.Vector2(-5.6, -5.2),
+      new THREE.Vector2(5.6, -5.2),
+      new THREE.Vector2(0, -6.0),
+    ];
+
+    const selectedProfiles: SquadMemberProfile[] = this.activeSquadIds
+      .slice(0, 5)
+      .map((id) => this.squadRoster.find((r) => r.id === id) ?? SQUAD_TEMPLATES.find((t) => t.id === id))
+      .filter((x): x is SquadMemberProfile => Boolean(x));
+
+    const finalRoster =
+      selectedProfiles.length >= 5 ? selectedProfiles : SQUAD_TEMPLATES.slice(0, 5);
+
+    finalRoster.forEach((member, idx) => {
+      const roleId = member.id as SoldierRoleId;
+      const gear: SoldierGearVisuals = {
+        helmet: member.helmet,
+        vest: member.vest,
+        backpack: member.backpack,
+        weapon: member.weapon,
+      };
+      const rig = createSoldierRig(true, member.color, member.gearAccent, this.textures, roleId, gear);
+      const sx = this.playerPos.x + offsets[idx].x;
+      const sz = this.playerPos.z + offsets[idx].y;
+      const sy = walkableHeightAt(sx, sz, 40, this.collisions).y;
+      rig.root.position.set(sx, sy, sz);
+      this.scene.add(rig.root);
+
+      const maxHp = 130 + member.maxHpBonus + (member.level - 1) * 8;
+      this.squad.push({
+        id: member.id,
+        roleId,
+        classId: member.classId,
+        behavior: member.behavior,
+        level: member.level,
+        accuracyBonus: member.accuracyBonus + (member.level - 1) * 0.02,
+        speedBonus: member.speedBonus,
+        callsign: member.callsign,
+        role: member.roleTitle,
+        rig,
+        pos: new THREE.Vector3(sx, sy, sz),
+        vel: new THREE.Vector3(),
+        yaw: this.playerYaw,
+        hp: maxHp,
+        maxHp,
+        state: 'FOLLOW',
+        downedTimer: 0,
+        fireCooldown: 0,
+        muzzleTimer: 0,
+        phase: Math.random() * 6,
+        formationOffset: offsets[idx],
+        targetCover: null,
+        path: [],
+        pathIndex: 0,
+        repathTimer: idx * 0.12,
+        lastGoalX: sx,
+        lastGoalZ: sz,
+        scanYaw: 0,
+      });
+    });
+  }
+
+  private spawnPickupAt(
+    id: string,
+    type: 'ammo' | 'medkit' | 'intel' | 'side_intel',
+    x: number,
+    z: number
+  ): void {
+    const g = new THREE.Group();
+    const gy = walkableHeightAt(x, z, 40, this.collisions).y;
+    g.position.set(x, gy, z);
+
+    const boxColor =
+      type === 'ammo'
+        ? 0x4b573b
+        : type === 'medkit'
+        ? 0x8f332e
+        : type === 'side_intel'
+        ? 0x6b532b
+        : 0x3b6378;
+    const crate = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68, 0.36, 0.46),
+      new THREE.MeshStandardMaterial({ color: boxColor, roughness: 0.65, metalness: 0.2 })
+    );
+    crate.position.y = 0.18;
+    crate.castShadow = true;
+    g.add(crate);
+
+    const stripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.7, 0.07, 0.2),
+      new THREE.MeshBasicMaterial({
+        color:
+          type === 'ammo'
+            ? 0xd9a441
+            : type === 'medkit'
+            ? 0xf2f2f2
+            : type === 'side_intel'
+            ? 0xf2c94c
+            : 0x56ccf2,
+      })
+    );
+    stripe.position.y = 0.37;
+    g.add(stripe);
+
+    this.scene.add(g);
+    this.pickups.push({
+      id,
+      type,
+      mesh: g,
+      pos: new THREE.Vector3(x, gy, z),
+      collected: false,
+    });
+  }
+
+  private spawnMissionPickups(): void {
+    this.mission.pickups.forEach((p) => {
+      this.spawnPickupAt(p.id, p.type, p.x, p.z);
+    });
+    if (this.gameMode === 'campaign' && this.mission.sideObjective) {
+      this.spawnPickupAt(
+        this.mission.sideObjective.id,
+        'side_intel',
+        this.mission.sideObjective.x,
+        this.mission.sideObjective.z
+      );
+    }
+  }
+
+  private spawnSurvivorNpc(id: string, name: string, x: number, z: number): void {
+    const rig = createSoldierRig(true, 0x44503c, 0x736c4f, this.textures, 'sokol');
+    const y = walkableHeightAt(x, z, 10, this.collisions).y;
+    rig.root.position.set(x, y, z);
+    animateSoldierRig(rig, 'crouch', 0, 0);
+    this.scene.add(rig.root);
+    this.rescueSurvivors.push({
+      id,
+      name,
+      rig,
+      pos: new THREE.Vector3(x, y, z),
+      rescued: false,
+    });
+  }
+
+  private spawnVehicleAt(kind: VehicleKind, x: number, z: number, yaw = 0, isConvoy = false): VehicleActor {
+    const spec = VEHICLES_CATALOG[kind];
+    const model = createVehicleModel(kind, this.textures);
+    const y = walkableHeightAt(x, z, 30, this.collisions).y;
+    model.root.position.set(x, y, z);
+    model.root.rotation.y = yaw;
+    this.scene.add(model.root);
+    const maxHp = isConvoy ? 1000 : spec.maxHp;
+    const actor: VehicleActor = {
+      id: `veh-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      kind,
+      spec,
+      model,
+      pos: new THREE.Vector3(x, y, z),
+      vel: new THREE.Vector3(),
+      yaw,
+      pitch: 0,
+      roll: 0,
+      speed: 0,
+      steerAngle: 0,
+      hp: maxHp,
+      maxHp,
+      turretYaw: 0,
+      fireCooldown: 0,
+      isConvoy,
+    };
+    this.vehicles.push(actor);
+    return actor;
+  }
+
+  private spawnVehiclesForMap(): void {
+    const mapEntry = MAPS_CATALOG.find((m) => m.id === this.mission.mapId);
+    const vehicleKinds: VehicleKind[] =
+      this.gameMode === 'training'
+        ? ['atv', 'civilian', 'suv', 'truck', 'apc', 'heli']
+        : mapEntry?.vehicles ?? ['suv'];
+
+    const spawnOffsets =
+      this.gameMode === 'training'
+        ? [
+            { dx: -14, dz: 10 },
+            { dx: -6, dz: 10 },
+            { dx: 4, dz: 10 },
+            { dx: 14, dz: 10 },
+            { dx: 24, dz: 10 },
+            { dx: 36, dz: 16 },
+          ]
+        : [
+            { dx: 9, dz: 6 },
+            { dx: -9, dz: 10 },
+            { dx: 16, dz: 28 },
+          ];
+
+    vehicleKinds.forEach((kind, i) => {
+      const off = spawnOffsets[i % spawnOffsets.length];
+      let vx = THREE.MathUtils.clamp(
+        this.playerPos.x + off.dx,
+        PLAYABLE_BOUNDS.minX + 18,
+        PLAYABLE_BOUNDS.maxX - 18
+      );
+      let vz = THREE.MathUtils.clamp(
+        this.playerPos.z + off.dz,
+        PLAYABLE_BOUNDS.minZ + 18,
+        PLAYABLE_BOUNDS.maxZ - 18
+      );
+      if (kind === 'heli' && (this.mission.mapId === 'alpine_base' || this.mission.mapId === 'abandoned_airfield')) {
+        vx = this.mission.mapId === 'abandoned_airfield' ? 8 : 22;
+        vz = this.mission.mapId === 'abandoned_airfield' ? -60 : -72;
+      }
+      this.spawnVehicleAt(kind, vx, vz, 0, false);
+    });
+  }
+
+  private spawnAllyPatrols(count: number, centerX: number, centerZ: number, targetX: number, targetZ: number): void {
+    for (let i = 0; i < count; i++) {
+      const sx = centerX + (i - count * 0.5) * 3.5;
+      const sz = centerZ + (i % 2) * 2.5;
+      const sy = walkableHeightAt(sx, sz, 30, this.collisions).y;
+      const rig = createSoldierRig(true, 0x3b4933, 0x5d684a, this.textures, i % 2 === 0 ? 'molot' : 'voron');
+      rig.root.position.set(sx, sy, sz);
+      this.scene.add(rig.root);
+      this.allyPatrols.push({
+        id: `ally-${Date.now()}-${i}`,
+        callsign: `Союзник-${i + 1}`,
+        rig,
+        pos: new THREE.Vector3(sx, sy, sz),
+        vel: new THREE.Vector3(),
+        yaw: 0,
+        hp: 120,
+        maxHp: 120,
+        phase: Math.random() * 6,
+        fireCooldown: 0.5,
+        muzzleTimer: 0,
+        targetX: targetX + (Math.random() - 0.5) * 14,
+        targetZ: targetZ + (Math.random() - 0.5) * 14,
+        path: [],
+        pathIndex: 0,
+        repathTimer: i * 0.2,
+        dead: false,
+        deathTimer: 0,
+        ragdoll: null,
+      });
+    }
+  }
+
+  private setupGameModeEntities(): void {
+    const mode = this.gameMode;
+    if (mode === 'freeroam') {
+      this.spawnAllyPatrols(3, this.playerPos.x + 12, this.playerPos.z + 18, 0, 12);
+      this.spawnEnemyWave({ count: 6, centerX: -18, centerZ: -12, spread: 34, includeDrone: true });
+      this.spawnEnemyWave({ count: 6, centerX: 16, centerZ: 46, spread: 36, includeMarksman: true });
+    } else if (mode === 'skirmish') {
+      this.capturePoints = [
+        { id: 'cp-a', label: 'Рубеж А (Юг)', x: -12, z: -26, radius: 14, progress: 0, captured: false },
+        { id: 'cp-b', label: 'Рубеж Б (Центр)', x: 8, z: 18, radius: 14, progress: 0, captured: false },
+        { id: 'cp-c', label: 'Рубеж В (Север)', x: -4, z: 66, radius: 14, progress: 0, captured: false },
+      ];
+      this.spawnAllyPatrols(4, this.playerPos.x + 8, this.playerPos.z + 14, -12, -26);
+      this.spawnEnemyWave({ count: 6, centerX: -12, centerZ: -26, spread: 24 });
+      this.spawnEnemyWave({ count: 6, centerX: 8, centerZ: 18, spread: 24, includeDrone: true });
+      this.spawnEnemyWave({ count: 6, centerX: -4, centerZ: 66, spread: 26, includeMarksman: true });
+    } else if (mode === 'defense') {
+      this.baseHp = 1000;
+      this.defenseWave = 1;
+      this.defenseWaveDelay = 2;
+      this.spawnAllyPatrols(3, 0, 14, 0, 26);
+      this.spawnEnemyWave({ count: 5, centerX: 0, centerZ: 68, spread: 32, includeDrone: true });
+    } else if (mode === 'convoy_escort') {
+      const startZ = -86;
+      const startX = roadCenterX(startZ, this.mission.mapId);
+      this.convoyVehicle = this.spawnVehicleAt('truck', startX, startZ, 0, true);
+      this.convoyHp = 1000;
+      this.convoyProgress = 0;
+      this.convoyAmbushStage = 0;
+      this.spawnEnemyWave({ count: 5, centerX: roadCenterX(-30, this.mission.mapId), centerZ: -30, spread: 26 });
+    } else if (mode === 'search_rescue') {
+      this.spawnSurvivorNpc('surv-1', 'Специалист «Альфа»', -28, -22);
+      this.spawnSurvivorNpc('surv-2', 'Штурман «Бета»', 28, 16);
+      this.spawnSurvivorNpc('surv-3', 'Инженер «Гамма»', -18, 56);
+      this.spawnEnemyWave({ count: 6, centerX: -24, centerZ: -16, spread: 26 });
+      this.spawnEnemyWave({ count: 6, centerX: 22, centerZ: 22, spread: 28, includeDrone: true });
+    } else if (mode === 'survival') {
+      this.survivalWave = 1;
+      this.modeScore = 0;
+      this.spawnEnemyWave({ count: 5, centerX: 0, centerZ: 24, spread: 42 });
+    } else if (mode === 'training') {
+      const targetCoords = [
+        { x: -16, z: -68 },
+        { x: -10, z: -60 },
+        { x: -4, z: -52 },
+        { x: 4, z: -52 },
+        { x: 10, z: -60 },
+        { x: 16, z: -68 },
+      ];
+      targetCoords.forEach((tc, idx) => {
+        const st = createSteelTargetMesh();
+        const ty = walkableHeightAt(tc.x, tc.z, 20, this.collisions).y;
+        st.root.position.set(tc.x, ty, tc.z);
+        this.scene.add(st.root);
+        this.steelTargets.push({
+          id: `target-${idx}`,
+          root: st.root,
+          plate: st.plate,
+          pos: new THREE.Vector3(tc.x, ty, tc.z),
+          downTimer: 0,
+        });
+      });
+    }
+  }
+
+  private activateStage(idx: number): void {
+    this.stageIndex = idx;
+    this.stageHoldTimer = 0;
+    const stage = this.mission.stages[idx];
+    if (!stage) return;
+
+    if (this.gameMode === 'campaign') {
+      stage.radioOnStart.forEach((msg, i) => {
+        this.pushRadio(msg.sender, msg.role, msg.text, i === 0 ? 'command' : 'normal');
+      });
+
+      if (stage.spawnWave) {
+        this.spawnEnemyWave(stage.spawnWave);
+      }
+
+      if (
+        this.mission.choicePoint &&
+        !this.choiceTriggered &&
+        this.mission.choicePoint.triggerStageIndex === idx
+      ) {
+        this.choiceTriggered = true;
+        this.activeChoice = this.mission.choicePoint.choice;
+        this.pushRadio(
+          this.activeChoice.speaker,
+          'Выбор тактики',
+          `${this.activeChoice.prompt} [F7] / [F8]`,
+          'command'
+        );
+      }
+    } else if (this.gameMode === 'multi_stage') {
+      stage.radioOnStart.forEach((msg, i) => {
+        this.pushRadio(msg.sender, msg.role, msg.text, i === 0 ? 'command' : 'normal');
+      });
+      if (stage.spawnWave) {
+        this.spawnEnemyWave(stage.spawnWave);
+      }
+    } else if (idx === 0) {
+      this.pushRadio('Ворон', 'Командир', `Начинаем режим: ${this.mission.title}. Всем подразделениям к бою!`, 'command');
+    }
+  }
+
+  public resolveChoice(choiceId: string, optionId: string, label: string): void {
+    this.choiceMade = { choiceId, optionId, label };
+    this.activeChoice = null;
+    this.pushRadio('Ворон', 'Командир', `Приказ принят: ${label}.`, 'command');
+    const stage = this.mission.stages[this.stageIndex];
+    const tx = stage?.targetX ?? this.playerPos.x;
+    const tz = stage?.targetZ ?? this.playerPos.z + 30;
+
+    if (optionId === 'artillery_strike') {
+      const ty = walkableHeightAt(tx, tz, 40, this.collisions).y;
+      this.triggerExplosion(new THREE.Vector3(tx, ty + 0.5, tz), 15, 95, false);
+      this.triggerExplosion(new THREE.Vector3(tx + 8, ty + 0.5, tz - 6), 12, 85, false);
+      this.enemies.forEach((e) => {
+        if (!e.dead && Math.hypot(e.pos.x - tx, e.pos.z - tz) < 42) {
+          e.hp *= 0.52;
+        }
+      });
+      this.spawnEnemyWave({ count: 2, centerX: tx, centerZ: tz + 16, spread: 16, includeFpv: true });
+    } else if (optionId === 'recon_flank') {
+      this.rifleReserve += 90;
+      this.grenadeCount = Math.min(5, this.grenadeCount + 2);
+      this.spawnAllyPatrols(2, this.playerPos.x - 10, this.playerPos.z + 6, tx, tz);
+    } else if (optionId === 'blackout_plant') {
+      this.enemyDrones.forEach((d) => {
+        if (!d.dead && !d.isFpv) {
+          d.dead = true;
+          this.scene.remove(d.model.root);
+        }
+      });
+      this.xpEarnedSession += 90;
+    } else if (optionId === 'hack_gateway') {
+      this.droneBattery = 100;
+      this.fpvCooldown = 0;
+      this.enemies.forEach((e) => {
+        if (!e.dead) e.spottedTimer = Math.max(e.spottedTimer, 22);
+      });
+    } else if (optionId === 'save_spotter') {
+      this.hp = Math.min(this.maxHp, this.hp + 40);
+      this.squad.forEach((s) => {
+        if (s.state !== 'DOWNED') s.hp = s.maxHp;
+      });
+      this.spawnAllyPatrols(2, this.playerPos.x + 8, this.playerPos.z + 4, tx, tz);
+    } else if (optionId === 'crush_mortar') {
+      this.armor = this.maxArmor;
+      this.xpEarnedSession += 150;
+      const ty = walkableHeightAt(tx, tz, 40, this.collisions).y;
+      this.triggerExplosion(new THREE.Vector3(tx, ty + 0.5, tz), 14, 110, false);
+    } else {
+      this.xpEarnedSession += 60;
+    }
+  }
+
+  private buildCompletionStats(xpBonus = 0): OperationCompletionStats {
+    return {
+      mode: this.gameMode,
+      mapId: this.mission.mapId,
+      missionIndex: this.mission.index,
+      title: this.mission.title,
+      time: this.missionTimer,
+      kills: this.kills,
+      headshots: this.headshots,
+      dronesDestroyed: this.dronesDestroyed,
+      jammersDisabled: this.jammersDisabled,
+      vehiclesDrivenMeters: Math.round(this.vehiclesDrivenMeters),
+      survivorsRescued: this.survivorsRescued,
+      xpBonus: this.xpEarnedSession + xpBonus,
+      sideObjectiveDone: this.sideObjectiveDone,
+      choiceMade: this.choiceMade,
+    };
+  }
+
+  private completeOperation(xpBonus = 0): void {
+    if (this.missionEnded) return;
+    this.missionEnded = true;
+    this.audio.updateVehicleAudio(null, 0);
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.callbacks.onMissionComplete(this.buildCompletionStats(xpBonus));
+  }
+
+  private enterVehicle(v: VehicleActor): void {
+    if (v.hp <= 0 || this.missionEnded) return;
+    this.activeVehicle = v;
+    this.cameraMode = 'vehicle';
+    this.isAiming = false;
+    this.isReloading = false;
+    this.fpRig.root.visible = false;
+    this.reconDroneModel.root.visible = false;
+    this.fpvDroneModel.root.visible = false;
+    this.playerYaw = v.yaw + Math.PI;
+    this.playerPitch = v.spec.isAircraft ? 0.14 : 0.08;
+    this.pushRadio(
+      'Ворон',
+      'Командир',
+      `${v.spec.name}: управление [W/A/S/D]${v.spec.isAircraft ? ', [Пробел]/[Ctrl] — высота' : ''}${v.spec.hasTurret ? ', [ЛКМ] — автопушка 30мм' : ''}. Выход — [E].`,
+      'command'
+    );
+  }
+
+  private exitVehicle(): void {
+    const v = this.activeVehicle;
+    if (!v) return;
+    const sideOffset = v.kind === 'heli' ? 3.8 : 2.7;
+    const ex = v.pos.x - Math.cos(v.yaw) * sideOffset;
+    const ez = v.pos.z + Math.sin(v.yaw) * sideOffset;
+    this.playerPos.set(ex, walkableHeightAt(ex, ez, v.pos.y + 4, this.collisions).y, ez);
+    resolveCharacterCollisions(this.playerPos, 0.56, this.collisions);
+    this.playerVel.set(0, 0, 0);
+    this.activeVehicle = null;
+    this.cameraMode = 'fps';
+    this.fpRig.root.visible = true;
+    this.audio.updateVehicleAudio(null, 0);
+    this.audio.playToggleClick();
+  }
+
+  private fireVehicleAutocannon(): void {
+    const v = this.activeVehicle;
+    if (!v || !v.spec.hasTurret || v.fireCooldown > 0) return;
+    v.fireCooldown = 0.24;
+    this.audio.playAutocannon(v.pos);
+    this.shakeIntensity = Math.min(1.0, this.shakeIntensity + 0.22);
+
+    if (v.model.muzzlePoint) {
+      v.model.muzzlePoint.getWorldPosition(_v2);
+    } else {
+      _v2.copy(v.pos).add(new THREE.Vector3(0, 2.3, 0));
+    }
+    this.camera.getWorldDirection(_v1).normalize();
+
+    this.spawnTracer(_v2, _v1, 185, true, 90);
+    _raycaster.set(this.camera.position, _v1);
+    _raycaster.far = 240;
+
+    let hitPos: THREE.Vector3 | null = null;
+    let bestD = Infinity;
+
+    for (let i = 0; i < this.enemyDrones.length; i++) {
+      const ed = this.enemyDrones[i];
+      if (ed.dead) continue;
+      const hits = _raycaster.intersectObject(ed.model.root, true);
+      if (hits.length > 0 && hits[0].distance < bestD) {
+        bestD = hits[0].distance;
+        hitPos = hits[0].point.clone();
+      }
+    }
+    for (let i = 0; i < this.enemies.length; i++) {
+      const en = this.enemies[i];
+      if (en.dead) continue;
+      const hits = _raycaster.intersectObjects(en.rig.hitMeshes, false);
+      if (hits.length > 0 && hits[0].distance < bestD) {
+        bestD = hits[0].distance;
+        hitPos = hits[0].point.clone();
+      }
+    }
+    const wallTargets: THREE.Object3D[] = this.terrainMesh
+      ? [this.terrainMesh, ...this.collisions.occluders]
+      : [...this.collisions.occluders];
+    const wallHits = _raycaster.intersectObjects(wallTargets, false);
+    if (wallHits.length > 0 && wallHits[0].distance < bestD) {
+      hitPos = wallHits[0].point.clone();
+    }
+
+    if (hitPos) {
+      this.triggerExplosion(hitPos, 5.2, 85, false);
+      this.hitMarkerTimer = 0.16;
+    }
+  }
+
+  private spawnEnemyWave(
+    wave: NonNullable<MissionDefinition['stages'][number]['spawnWave']>
+  ): void {
+    const diffMult =
+      this.settings.difficulty === 'recruit'
+        ? 0.78
+        : this.settings.difficulty === 'veteran'
+        ? 1.32
+        : 1.0;
+
+    for (let i = 0; i < wave.count; i++) {
+      const angle = (i / wave.count) * Math.PI * 2 + Math.random() * 0.6;
+      const dist = 6 + Math.random() * wave.spread;
+      const ex = THREE.MathUtils.clamp(
+        wave.centerX + Math.cos(angle) * dist,
+        PLAYABLE_BOUNDS.minX + 10,
+        PLAYABLE_BOUNDS.maxX - 10
+      );
+      const ez = THREE.MathUtils.clamp(
+        wave.centerZ + Math.sin(angle) * dist,
+        PLAYABLE_BOUNDS.minZ + 10,
+        PLAYABLE_BOUNDS.maxZ - 10
+      );
+      const ey = walkableHeightAt(ex, ez, 40, this.collisions).y;
+
+      const archetype: EnemyActor['archetype'] =
+        wave.includeMarksman && i === 0
+          ? 'marksman'
+          : i % 2 === 0
+          ? 'assault'
+          : 'patrol';
+      const rig = createSoldierRig(false, 0x4a4035, 0x5b3a34, this.textures, archetype);
+      rig.root.position.set(ex, ey, ez);
+      this.scene.add(rig.root);
+
+      const maxHp = Math.round((archetype === 'assault' ? 115 : 90) * diffMult);
+      this.enemies.push({
+        id: `en-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        archetype,
+        rig,
+        pos: new THREE.Vector3(ex, ey, ez),
+        vel: new THREE.Vector3(),
+        yaw: Math.random() * Math.PI * 2,
+        hp: maxHp,
+        maxHp,
+        alerted: false,
+        alertTimer: 0,
+        spottedTimer: 0,
+        fireCooldown: 0.7 + Math.random() * 1.1,
+        burstLeft: 0,
+        muzzleTimer: 0,
+        flinchTimer: 0,
+        coverTimer: 0,
+        coverSpot: null,
+        phase: Math.random() * 6,
+        patrolAnchor: new THREE.Vector3(ex, ey, ez),
+        patrolTarget: new THREE.Vector3(
+          ex + (Math.random() - 0.5) * 22,
+          ey,
+          ez + (Math.random() - 0.5) * 22
+        ),
+        path: [],
+        pathIndex: 0,
+        repathTimer: Math.random() * 0.5,
+        scanYaw: 0,
+        dead: false,
+        deathTimer: 0,
+        ragdoll: null,
+      });
+    }
+
+    if (wave.includeDrone) {
+      const dModel = createDroneModel(true, false);
+      const dx = wave.centerX;
+      const dz = wave.centerZ;
+      const dy = groundHeightAt(dx, dz) + 19;
+      dModel.root.position.set(dx, dy, dz);
+      this.scene.add(dModel.root);
+      this.enemyDrones.push({
+        id: `edrone-${Date.now()}-${Math.random()}`,
+        isFpv: false,
+        model: dModel,
+        pos: new THREE.Vector3(dx, dy, dz),
+        vel: new THREE.Vector3(),
+        hp: 45,
+        orbitAngle: Math.random() * Math.PI * 2,
+        orbitCenter: new THREE.Vector3(dx, dy, dz),
+        spottedTimer: 0,
+        dead: false,
+      });
+    }
+
+    if (wave.includeFpv) {
+      const fModel = createDroneModel(true, true);
+      const fx = wave.centerX + (Math.random() - 0.5) * 20;
+      const fz = wave.centerZ + 18;
+      const fy = groundHeightAt(fx, fz) + 14;
+      fModel.root.position.set(fx, fy, fz);
+      this.scene.add(fModel.root);
+      this.enemyDrones.push({
+        id: `efpv-${Date.now()}-${Math.random()}`,
+        isFpv: true,
+        model: fModel,
+        pos: new THREE.Vector3(fx, fy, fz),
+        vel: new THREE.Vector3(),
+        hp: 32,
+        orbitAngle: 0,
+        orbitCenter: new THREE.Vector3(fx, fy, fz),
+        spottedTimer: 4,
+        dead: false,
+      });
+      this.pushRadio(
+        'Искра',
+        'Оператор БПЛА',
+        'ВНИМАНИЕ! В воздухе вражеский ударный FPV-дрон! Сбивайте на подлёте!',
+        'alert'
+      );
+    }
+  }
+
+  public pushRadio(
+    sender: string,
+    role: string,
+    text: string,
+    priority: RadioMessage['priority'] = 'normal'
+  ): void {
+    const ew = this.computeEwInterference(this.playerPos).ew;
+    const corrupted = ew > 0.55;
+    let finalText = text;
+    if (corrupted) {
+      finalText = text
+        .split(' ')
+        .map((w, idx) => (idx % 4 === 2 ? '[ПОМЕХА]' : w))
+        .join(' ');
+    }
+    this.radioLog = [
+      {
+        id: `${Date.now()}-${Math.random()}`,
+        sender,
+        role,
+        text: finalText,
+        timestamp: this.missionTimer,
+        priority,
+        corrupted,
+      },
+      ...this.radioLog.slice(0, 6),
+    ];
+    this.audio.playRadioSquelch(corrupted);
+  }
+
+  public setSquadCommand(cmd: SquadCommandType, customPoint?: { x: number; z: number }): void {
+    this.squadCommand = cmd;
+    if (cmd === 'move_to_point') {
+      if (customPoint) {
+        this.squadWaypoint = { x: customPoint.x, z: customPoint.z };
+      } else {
+        _v1.set(0, 0, -1).applyEuler(new THREE.Euler(this.playerPitch, this.playerYaw, 0, 'YXZ'));
+        _raycaster.set(this.camera.position, _v1);
+        const hits = this.terrainMesh ? _raycaster.intersectObject(this.terrainMesh, false) : [];
+        if (hits.length > 0 && hits[0].distance < 110) {
+          this.squadWaypoint = { x: hits[0].point.x, z: hits[0].point.z };
+        } else {
+          this.squadWaypoint = {
+            x: this.playerPos.x + _v1.x * 24,
+            z: this.playerPos.z + _v1.z * 24,
+          };
+        }
+      }
+      this.pushRadio(
+        'Ворон',
+        'Командир',
+        'Принято! Отряд выдвигается к указанной тактической точке.',
+        'command'
+      );
+    } else if (cmd === 'follow') {
+      this.squadWaypoint = null;
+      this.pushRadio('Ворон', 'Командир', 'Понял, следуем за вами в боевом порядке.', 'command');
+    } else if (cmd === 'hold') {
+      this.pushRadio('Молот', 'Штурмовик', 'Принято, занимаем укрытия и держим сектор.', 'command');
+    } else if (cmd === 'regroup') {
+      this.squadWaypoint = null;
+      this.pushRadio('Ворон', 'Командир', 'Всему отряду — плотный сбор вокруг командира!', 'command');
+    } else if (cmd === 'return_to_player') {
+      this.squadWaypoint = null;
+      this.pushRadio('Сокол', 'Разведчик', 'Возвращаемся к вам, прикрывайте отход!', 'command');
+    } else if (cmd === 'report') {
+      const aliveEnemies = this.enemies.filter((e) => !e.dead).length;
+      const downedCount = this.squad.filter((s) => s.state === 'DOWNED').length;
+      const activeDrones = this.enemyDrones.filter((d) => !d.dead).length;
+      this.pushRadio(
+        'Ворон',
+        'Командир',
+        `Доклад: в строю ${5 - downedCount}/5. В секторе целей: ${aliveEnemies}, дронов противника: ${activeDrones}.`,
+        'command'
+      );
+    }
+  }
+
+  public toggleReconDrone(): void {
+    if (this.missionEnded || this.paused) return;
+    if (this.cameraMode === 'recon_drone') {
+      this.cameraMode = 'fps';
+      this.reconDroneModel.root.visible = false;
+      this.fpRig.root.visible = true;
+      this.pushRadio('Искра', 'Оператор БПЛА', 'Разведдрон возвращён, батарея на подзарядке.');
+      return;
+    }
+
+    if (this.droneBattery < 12) {
+      this.pushRadio('Искра', 'Оператор БПЛА', 'Батарея разведдрона критически разряжена.', 'alert');
+      return;
+    }
+
+    const ew = this.computeEwInterference(this.playerPos).ew;
+    if (ew > 0.85) {
+      this.pushRadio(
+        'Искра',
+        'Оператор БПЛА',
+        'Запуск невозможен — зона плотного подавления РЭБ! Отключите или покиньте зону.',
+        'alert'
+      );
+      return;
+    }
+
+    this.cameraMode = 'recon_drone';
+    this.reconDronePos.set(this.playerPos.x, this.playerPos.y + 8, this.playerPos.z);
+    this.reconDroneVel.set(0, 0, 0);
+    this.reconDroneYaw = this.playerYaw;
+    this.reconDronePitch = -0.38;
+    this.reconDroneZoom = 1;
+    this.droneCriticalLossTimer = 0;
+    this.reconDroneModel.root.visible = true;
+    this.fpRig.root.visible = false;
+    this.pushRadio(
+      'Искра',
+      'Оператор БПЛА',
+      'Разведдрон в воздухе. [ЛКМ] — поставить метку отряду, [ПКМ] — зум.'
+    );
+  }
+
+  public launchFpvDrone(): void {
+    if (this.missionEnded || this.paused) return;
+    if (this.fpvCooldown > 0) {
+      this.pushRadio(
+        'Искра',
+        'Оператор БПЛА',
+        `FPV-борт ещё готовится к запуску (${Math.ceil(this.fpvCooldown)}с).`
+      );
+      return;
+    }
+    this.cameraMode = 'fpv_drone';
+    this.fpvDronePos.set(this.playerPos.x, this.playerPos.y + 3.2, this.playerPos.z);
+    this.fpvDroneYaw = this.playerYaw;
+    this.fpvDronePitch = Math.max(-0.3, Math.min(0.2, this.playerPitch));
+    this.fpvDroneModel.root.visible = true;
+    this.reconDroneModel.root.visible = false;
+    this.fpRig.root.visible = false;
+    this.pushRadio('Искра', 'Оператор БПЛА', 'Ударный FPV-дрон запущен! Наводите на цель [ЛКМ — подрыв].');
+  }
+
+  private detonateFpvDrone(): void {
+    const pos = this.fpvDronePos.clone();
+    this.triggerExplosion(pos, 12.0, 175, true);
+    this.fpvDroneModel.root.visible = false;
+    this.fpvCooldown = this.fpvMaxCooldown;
+    this.cameraMode = 'fps';
+    this.fpRig.root.visible = true;
+  }
+
+  private throwGrenade(): void {
+    if (this.cameraMode !== 'fps' || this.grenadeCount <= 0 || this.grenadeThrowTimer > 0) return;
+    this.grenadeCount--;
+    this.grenadeThrowTimer = 0.45;
+    this.isAiming = false;
+    this.fpRig.grenadeGroup.visible = true;
+
+    _v1.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const origin = this.camera.position.clone().addScaledVector(_v1, 0.7);
+    const mesh = new THREE.Mesh(this.grenadeGeo, this.grenadeMat);
+    mesh.position.copy(origin);
+    this.scene.add(mesh);
+
+    this.grenades.push({
+      mesh,
+      pos: origin,
+      vel: _v1.clone().multiplyScalar(17.5).add(new THREE.Vector3(0, 4.2, 0)),
+      fuse: 2.1,
+    });
+    this.audio.playPickup();
+  }
+
+  private useMedkit(): void {
+    if (this.medkitCount <= 0 || this.hp >= this.maxHp) return;
+    this.medkitCount--;
+    const healAmt = this.activeLoadout.gadget === 'field_medkit' ? 85 : 55;
+    this.hp = Math.min(this.maxHp, this.hp + healAmt);
+    this.medkitAnimTimer = 0.9;
+    this.isAiming = false;
+    this.fpRig.medkitGroup.visible = true;
+    this.audio.playPickup();
+    this.pushRadio('Док', 'Медик', `Перевязка выполнена (+${healAmt} HP), боец в норме.`);
+  }
+
+  private spawnDebrisBurst(
+    pos: THREE.Vector3,
+    kind: 'wood' | 'metal' | 'glass',
+    count: number
+  ): void {
+    const geo =
+      kind === 'wood'
+        ? this.woodShardGeo
+        : kind === 'glass'
+        ? this.glassShardGeo
+        : this.metalShardGeo;
+    const mat =
+      kind === 'wood'
+        ? this.woodShardMat
+        : kind === 'glass'
+        ? this.glassShardMat
+        : this.metalShardMat;
+    for (let i = 0; i < count; i++) {
+      if (this.debris.length > 72) {
+        const old = this.debris.shift()!;
+        this.scene.remove(old.mesh);
+      }
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = kind !== 'glass';
+      const p = pos
+        .clone()
+        .add(new THREE.Vector3((Math.random() - 0.5) * 0.45, 0.25, (Math.random() - 0.5) * 0.45));
+      mesh.position.copy(p);
+      this.scene.add(mesh);
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (kind === 'glass' ? 2.2 : 3.2) + Math.random() * 5.8;
+      this.debris.push({
+        mesh,
+        pos: p,
+        vel: new THREE.Vector3(
+          Math.cos(ang) * spd,
+          (kind === 'glass' ? 2.2 : 4.2) + Math.random() * 4.2,
+          Math.sin(ang) * spd
+        ),
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 16
+        ),
+        radius: 0.14,
+        life: 0,
+        maxLife: 4.5 + Math.random() * 2.0,
+      });
+    }
+  }
+
+  private damageDestructible(dIdx: number, dmg: number): void {
+    const d = this.collisions.destructibles[dIdx];
+    if (!d || d.destroyed) return;
+    d.hp -= dmg;
+    if (d.kind === 'barrel') {
+      this.audio.playMetalHit(d.pos);
+    }
+
+    if (d.hp <= 0) {
+      d.destroyed = true;
+      d.mesh.visible = false;
+
+      if (d.kind === 'crate') {
+        if (d.colliderIndex !== undefined) {
+          this.navGrid.markBox(this.collisions.boxes[d.colliderIndex], 0);
+          this.collisions.boxes[d.colliderIndex].maxY = -100;
+        }
+        this.audio.playWoodBreak(d.pos);
+        this.spawnDebrisBurst(d.pos, 'wood', 9);
+        const dropType = dIdx % 2 === 0 ? 'ammo' : 'medkit';
+        this.spawnPickupAt(`drop-${d.id}-${Date.now()}`, dropType, d.pos.x, d.pos.z);
+      } else if (d.kind === 'barricade') {
+        if (d.colliderIndex !== undefined) {
+          this.navGrid.markBox(this.collisions.boxes[d.colliderIndex], 0);
+          this.collisions.boxes[d.colliderIndex].maxY = -100;
+        }
+        this.audio.playWoodBreak(d.pos);
+        this.spawnDebrisBurst(d.pos, 'wood', 11);
+      } else if (d.kind === 'glass') {
+        this.audio.playGlassBreak(d.pos);
+        this.spawnDebrisBurst(d.pos, 'glass', 12);
+      } else if (d.kind === 'barrel') {
+        for (let i = 0; i < this.collisions.cylinders.length; i++) {
+          const cy = this.collisions.cylinders[i];
+          if (Math.hypot(cy.x - d.pos.x, cy.z - d.pos.z) < 0.25) {
+            cy.radius = 0;
+            break;
+          }
+        }
+        this.spawnDebrisBurst(d.pos, 'metal', 7);
+        this.triggerExplosion(d.pos.clone(), 9.2, 130, true);
+      }
+    }
+  }
+
+  private triggerExplosion(
+    pos: THREE.Vector3,
+    radius: number,
+    damage: number,
+    canDisableEw = false
+  ): void {
+    this.audio.playExplosion(pos, false);
+
+    const playerDist = this.playerPos.distanceTo(pos);
+    if (playerDist < 52) {
+      const trauma = Math.pow(1 - playerDist / 52, 1.45) * (radius / 10);
+      this.shakeIntensity = Math.min(1.4, this.shakeIntensity + trauma * 0.92);
+    }
+
+    const gy = walkableHeightAt(pos.x, pos.z, pos.y + 1, this.collisions).y;
+    const scorch = new THREE.Mesh(
+      new THREE.PlaneGeometry(radius * 0.78, radius * 0.78),
+      new THREE.MeshBasicMaterial({
+        map: this.textures.scorch,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      })
+    );
+    scorch.rotation.x = -Math.PI / 2;
+    scorch.position.set(pos.x, gy + 0.04, pos.z);
+    this.scene.add(scorch);
+    this.scorches.push(scorch);
+    if (this.scorches.length > 18) {
+      const old = this.scorches.shift()!;
+      this.scene.remove(old);
+    }
+
+    const flashLight = new THREE.PointLight(0xff8c36, 13, radius * 3.0, 1.5);
+    flashLight.position.set(pos.x, Math.max(gy + 1.2, pos.y + 0.8), pos.z);
+    this.scene.add(flashLight);
+    this.explosionLights.push({
+      light: flashLight,
+      life: 0,
+      maxLife: 0.36,
+      baseIntensity: 13,
+    });
+
+    const ringGeo = new THREE.RingGeometry(0.45, 0.95, 28);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffd29a,
+      transparent: true,
+      opacity: 0.75,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.set(pos.x, gy + 0.25, pos.z);
+    this.scene.add(ringMesh);
+    this.shockwaves.push({
+      mesh: ringMesh,
+      life: 0,
+      maxLife: 0.46,
+      maxScale: radius * 1.12,
+    });
+
+    for (let s = 0; s < 16; s++) {
+      if (this.sparks.length > 90) break;
+      const sMat = new THREE.SpriteMaterial({
+        map: this.textures.spark,
+        color: s % 3 === 0 ? 0xffe49e : 0xff7a2e,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sp = new THREE.Sprite(sMat);
+      sp.position.set(pos.x, pos.y + 0.35, pos.z);
+      sp.scale.setScalar(0.32 + Math.random() * 0.28);
+      this.scene.add(sp);
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 6 + Math.random() * 14;
+      this.sparks.push({
+        sprite: sp,
+        vel: new THREE.Vector3(
+          Math.cos(ang) * spd,
+          5 + Math.random() * 11,
+          Math.sin(ang) * spd
+        ),
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.55,
+      });
+    }
+
+    for (let i = 0; i < 18; i++) {
+      if (this.smokes.length > 140) break;
+      const isFire = i < 6;
+      const mat = new THREE.SpriteMaterial({
+        map: isFire ? this.textures.spark : this.textures.smoke,
+        color: isFire ? (i % 2 === 0 ? 0xffae42 : 0xff5a1f) : i < 12 ? 0x3b3b38 : 0x565550,
+        transparent: true,
+        opacity: isFire ? 0.94 : 0.85,
+        blending: isFire ? THREE.AdditiveBlending : THREE.NormalBlending,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(
+        pos.x + (Math.random() - 0.5) * 2.6,
+        pos.y + 0.5 + Math.random() * 1.5,
+        pos.z + (Math.random() - 0.5) * 2.6
+      );
+      const startScale = isFire ? 2.6 : 2.1;
+      sprite.scale.setScalar(startScale);
+      this.scene.add(sprite);
+      this.smokes.push({
+        sprite,
+        vel: new THREE.Vector3(
+          (Math.random() - 0.5) * (isFire ? 4.2 : 2.8),
+          (isFire ? 3.5 : 2.4) + Math.random() * 3.0,
+          (Math.random() - 0.5) * (isFire ? 4.2 : 2.8)
+        ),
+        life: 0,
+        maxLife: isFire ? 0.52 + Math.random() * 0.25 : 3.0 + Math.random() * 1.8,
+        startScale,
+        endScale: isFire ? 6.0 : 7.6,
+      });
+    }
+
+    // Radial damage to enemies with blast vector impulse for ragdolls
+    this.enemies.forEach((e) => {
+      if (e.dead) return;
+      const d = e.pos.distanceTo(pos);
+      if (d < radius) {
+        const blastDir = e.pos.clone().sub(pos).normalize();
+        blastDir.y += 0.45;
+        blastDir.normalize();
+        this.damageEnemy(e, damage * (1 - d / radius), true, blastDir, false);
+      }
+    });
+
+    // Chain-react destructibles (crates shatter, nearby barrels explode)
+    for (let i = 0; i < this.collisions.destructibles.length; i++) {
+      const prop = this.collisions.destructibles[i];
+      if (prop.destroyed) continue;
+      const d = prop.pos.distanceTo(pos);
+      if (d < radius * 1.05) {
+        this.damageDestructible(i, damage * (1 - d / (radius * 1.05)));
+      }
+    }
+
+    this.enemyDrones.forEach((ed) => {
+      if (ed.dead) return;
+      if (ed.pos.distanceTo(pos) < radius) {
+        ed.hp = 0;
+        ed.dead = true;
+        this.scene.remove(ed.model.root);
+        this.dronesDestroyed++;
+      }
+    });
+
+    if (canDisableEw) {
+      this.ewZones.forEach((ez) => {
+        if (!ez.disabled && Math.hypot(ez.x - pos.x, ez.z - pos.z) < radius * 0.85) {
+          this.disableJammer(ez);
+        }
+      });
+    }
+
+    if (playerDist < radius * 0.75) {
+      this.applyPlayerDamage(damage * 0.55 * (1 - playerDist / (radius * 0.75)), pos);
+    }
+  }
+
+  private disableJammer(ez: EwZoneRuntime): void {
+    if (ez.disabled) return;
+    ez.disabled = true;
+    this.jammersDisabled++;
+    this.xpEarnedSession += 45;
+    if (this.gameMode === 'survival') this.modeScore += 200;
+    const node = this.jammerNodes.get(ez.id);
+    if (node) {
+      const beacon = node.getObjectByName('beacon') as THREE.Mesh | undefined;
+      if (beacon) (beacon.material as THREE.MeshBasicMaterial).color.setHex(0x3a3a3a);
+      const ring = node.getObjectByName('waveRing') as THREE.Mesh | undefined;
+      if (ring) ring.visible = false;
+    }
+    this.pushRadio(
+      'Искра',
+      'Оператор БПЛА',
+      `Станция «${ez.label}» отключена! Помехи в секторе сняты.`,
+      'command'
+    );
+    this.audio.playPickup();
+  }
+
+  public setSettings(next: GameSettings): void {
+    const prevQual = this.settings.graphicsQuality;
+    this.settings = { ...next };
+    this.audio.updateSettings(this.settings);
+    this.camera.fov = this.settings.fov;
+    this.camera.updateProjectionMatrix();
+    this.renderer.shadowMap.enabled =
+      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    this.keyLight.castShadow =
+      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    if (prevQual !== next.graphicsQuality) {
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = this.container.clientHeight || window.innerHeight;
+      this.configurePostProcessing(w, h);
+    }
+  }
+
+  public setPaused(p: boolean): void {
+    this.paused = p;
+    if (p) {
+      this.keys.clear();
+      this.mouseDownLeft = false;
+      this.isAiming = false;
+      if (document.pointerLockElement) {
+        document.exitPointerLock();
+      }
+    }
+  }
+
+  public setInputBlocked(blocked: boolean): void {
+    this.inputBlocked = blocked;
+    if (blocked) {
+      this.keys.clear();
+      this.mouseDownLeft = false;
+      this.isAiming = false;
+      if (document.pointerLockElement) {
+        document.exitPointerLock();
+      }
+    }
+  }
+
+  public requestPointerLock(): void {
+    this.audio.init();
+    if (!this.paused && !this.inputBlocked && !this.missionEnded && document.pointerLockElement !== this.renderer.domElement) {
+      try {
+        this.renderer.domElement.requestPointerLock();
+      } catch {
+        // Fallback drag look works cleanly
+      }
+    }
+  }
+
+  public resize(): void {
+    if (this.disposed) return;
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+    if (this.composer) {
+      this.composer.setSize(width, height);
+    }
+    if (this.ssaoPass) {
+      this.ssaoPass.setSize(width, height);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.setSize(width, height);
+    }
+  }
+
+  private bindInput(): void {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const isTyping =
+        targetEl instanceof HTMLInputElement || targetEl instanceof HTMLTextAreaElement;
+      if (isTyping) {
+        if (e.code === 'Escape') {
+          if (!this.missionEnded) this.callbacks.onTogglePauseMenu();
+        }
+        return;
+      }
+
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        if (!this.missionEnded) this.callbacks.onToggleCommandMenu();
+        return;
+      }
+      if (e.code === 'KeyM') {
+        e.preventDefault();
+        if (!this.missionEnded) this.callbacks.onToggleMapMenu();
+        return;
+      }
+      if (e.code === 'Escape') {
+        if (!this.missionEnded) this.callbacks.onTogglePauseMenu();
+        return;
+      }
+
+      if (this.paused || this.inputBlocked || this.missionEnded) return;
+      if (this.isMultiplayer) {
+        if (e.code === 'KeyT') {
+          e.preventDefault();
+          this.callbacks.onToggleChat?.();
+          return;
+        }
+        if (e.code === 'KeyK') {
+          e.preventDefault();
+          this.callbacks.onToggleVoiceMute?.();
+          return;
+        }
+        if (!this.mpAlive) return;
+      }
+      this.audio.init();
+      this.keys.add(e.code);
+
+      if (e.code === 'KeyL') {
+        this.flashlightOn = !this.flashlightOn;
+        this.flashlight.intensity = this.flashlightOn ? 8.5 : 0;
+        this.audio.playToggleClick();
+        return;
+      }
+      if (e.code === 'KeyN') {
+        this.nvgActive = !this.nvgActive;
+        this.hemiLight.intensity = this.nvgActive
+          ? Math.max(0.95, this.baseHemiIntensity * 2.1)
+          : this.baseHemiIntensity;
+        this.renderer.toneMappingExposure = this.nvgActive ? 1.72 : 1.12;
+        this.audio.playToggleClick();
+        return;
+      }
+      if (e.code === 'F7' && this.activeChoice) {
+        this.resolveChoice(
+          this.activeChoice.id,
+          this.activeChoice.optionA.id,
+          this.activeChoice.optionA.label
+        );
+        return;
+      }
+      if (e.code === 'F8' && this.activeChoice) {
+        this.resolveChoice(
+          this.activeChoice.id,
+          this.activeChoice.optionB.id,
+          this.activeChoice.optionB.label
+        );
+        return;
+      }
+      if (e.code === 'KeyE' && this.cameraMode === 'vehicle') {
+        this.exitVehicle();
+        this.keys.delete('KeyE');
+        return;
+      }
+
+      if (e.code === 'Digit1' && this.cameraMode === 'fps') this.switchWeapon('rifle');
+      else if (e.code === 'Digit2' && this.cameraMode === 'fps') this.switchWeapon('pistol');
+      else if (e.code === 'Digit3' && this.cameraMode === 'fps') this.switchWeapon('tablet');
+      else if (e.code === 'KeyB' && this.cameraMode === 'fps') {
+        if (this.activeLoadout.primary !== 'svd') {
+          this.fireMode = this.fireMode === 'auto' ? 'single' : 'auto';
+          this.audio.playReload();
+        }
+      } else if (e.code === 'KeyV') this.throwGrenade();
+      else if (e.code === 'KeyH') this.useMedkit();
+      else if (e.code === 'KeyR') this.startReload();
+      else if (e.code === 'KeyI') this.startInspect();
+      else if (e.code === 'KeyQ' && this.cameraMode !== 'vehicle') this.toggleReconDrone();
+      else if (e.code === 'KeyG' && this.cameraMode !== 'vehicle') this.launchFpvDrone();
+      else if ((e.code === 'KeyC' || e.code === 'ControlLeft') && this.cameraMode === 'fps') {
+        this.stance = this.stance === 'crouch' ? 'stand' : 'crouch';
+      } else if (e.code === 'KeyZ' && this.cameraMode === 'fps') {
+        this.stance = this.stance === 'prone' ? 'stand' : 'prone';
+      } else if (e.code === 'Space' && this.cameraMode === 'fps' && this.onGround) {
+        if (this.stance !== 'stand') {
+          this.stance = 'stand';
+        } else {
+          this.playerVel.y = 6.4;
+          this.onGround = false;
+        }
+      } else if (e.code === 'Space' && this.cameraMode === 'fpv_drone') {
+        this.detonateFpvDrone();
+      } else if (e.code === 'F1') this.setSquadCommand('follow');
+      else if (e.code === 'F2') this.setSquadCommand('hold');
+      else if (e.code === 'F3') this.setSquadCommand('regroup');
+      else if (e.code === 'F4') this.setSquadCommand('move_to_point');
+      else if (e.code === 'F5') this.setSquadCommand('report');
+      else if (e.code === 'F6') this.setSquadCommand('return_to_player');
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keys.delete(e.code);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (this.paused || this.inputBlocked || this.missionEnded) return;
+      const sens = 0.0021 * this.settings.mouseSensitivity * (this.isAiming ? 0.55 : 1);
+      if (this.pointerLocked) {
+        this.applyLookDelta(e.movementX * sens, e.movementY * sens);
+      } else if (this.draggingLook) {
+        const dx = e.clientX - this.lastPointerX;
+        const dy = e.clientY - this.lastPointerY;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        this.applyLookDelta(dx * sens * 1.4, dy * sens * 1.4);
+      }
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (this.paused || this.inputBlocked || this.missionEnded) return;
+      if (e.target !== this.renderer.domElement) return;
+      this.audio.init();
+      if (e.button === 0) {
+        this.mouseDownLeft = true;
+        this.singleShotLocked = false;
+        this.draggingLook = true;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        if (!this.pointerLocked) this.requestPointerLock();
+
+        if (this.cameraMode === 'fpv_drone') {
+          this.detonateFpvDrone();
+        } else if (this.cameraMode === 'recon_drone') {
+          this.pingFromReconDrone();
+        } else if (this.cameraMode === 'vehicle') {
+          this.fireVehicleAutocannon();
+        } else if (this.cameraMode === 'fps') {
+          this.tryFireWeapon();
+          this.singleShotLocked = true;
+        }
+      } else if (e.button === 2) {
+        if (this.cameraMode === 'recon_drone') {
+          this.reconDroneZoom = this.reconDroneZoom === 1 ? 2.5 : 1;
+        } else if (this.cameraMode === 'fps') {
+          this.isAiming = true;
+        }
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 0) {
+        this.mouseDownLeft = false;
+        this.singleShotLocked = false;
+        this.draggingLook = false;
+      } else if (e.button === 2) {
+        this.isAiming = false;
+      }
+    };
+
+    const onPointerLockChange = () => {
+      this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (e.target === this.renderer.domElement) e.preventDefault();
+    };
+
+    const onResize = () => this.resize();
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
+    document.addEventListener('pointerlockchange', onPointerLockChange);
+    window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('resize', onResize);
+
+    this.cleanupListeners = () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('resize', onResize);
+    };
+  }
+
+  private cleanupListeners: () => void = () => {};
+
+  private pingFromReconDrone(): void {
+    if (!this.terrainMesh) return;
+    _v1.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    _raycaster.set(this.camera.position, _v1);
+    const hits = _raycaster.intersectObject(this.terrainMesh, false);
+    if (hits.length > 0) {
+      this.setSquadCommand('move_to_point', {
+        x: hits[0].point.x,
+        z: hits[0].point.z,
+      });
+    }
+  }
+
+  private applyLookDelta(dx: number, dy: number): void {
+    if (this.cameraMode === 'fps') {
+      this.playerYaw -= dx;
+      this.playerPitch = THREE.MathUtils.clamp(this.playerPitch - dy, -1.35, 1.35);
+      this.swayX = THREE.MathUtils.clamp(this.swayX - dx * 2.4, -0.04, 0.04);
+      this.swayY = THREE.MathUtils.clamp(this.swayY + dy * 2.4, -0.04, 0.04);
+    } else if (this.cameraMode === 'vehicle') {
+      this.playerYaw -= dx;
+      this.playerPitch = THREE.MathUtils.clamp(this.playerPitch - dy, -0.5, 0.55);
+    } else if (this.cameraMode === 'recon_drone') {
+      this.reconDroneYaw -= dx;
+      this.reconDronePitch = THREE.MathUtils.clamp(this.reconDronePitch - dy, -1.45, 0.15);
+    } else if (this.cameraMode === 'fpv_drone') {
+      this.fpvDroneYaw -= dx * 1.15;
+      this.fpvDronePitch = THREE.MathUtils.clamp(this.fpvDronePitch - dy * 1.15, -1.1, 0.85);
+    }
+  }
+
+  private switchWeapon(slot: WeaponSlot): void {
+    if (this.weaponSlot === slot || this.cameraMode === 'vehicle') return;
+    this.weaponSlot = slot;
+    this.isReloading = false;
+    this.isAiming = false;
+    this.inspectTimer = 0;
+    this.fpRig.rifleMag.position.set(0, 0, 0);
+    this.fpRig.rifleMag.rotation.set(0, 0, 0);
+    this.fpRig.rifleGroup.visible = slot === 'rifle';
+    this.fpRig.pistolGroup.visible = slot === 'pistol';
+    this.fpRig.tabletGroup.visible = slot === 'tablet';
+    if (slot === 'tablet' && this.cameraMode === 'fps') {
+      this.toggleReconDrone();
+    }
+  }
+
+  private startInspect(): void {
+    if (
+      this.cameraMode !== 'fps' ||
+      this.weaponSlot === 'tablet' ||
+      this.isReloading ||
+      this.isAiming ||
+      this.grenadeThrowTimer > 0 ||
+      this.medkitAnimTimer > 0 ||
+      this.inspectTimer > 0
+    ) {
+      return;
+    }
+    this.inspectTimer = this.inspectDuration;
+    this.audio.playWeaponInspect();
+  }
+
+  private startReload(): void {
+    if (this.isReloading || this.weaponSlot === 'tablet') return;
+    const isRifle = this.weaponSlot === 'rifle';
+    const primarySpec = PRIMARY_WEAPONS[this.activeLoadout.primary];
+    const secondarySpec = SECONDARY_WEAPONS[this.activeLoadout.secondary];
+    const mag = isRifle ? this.rifleMag : this.pistolMag;
+    const maxMag = isRifle ? primarySpec.magSize : secondarySpec.magSize;
+    const reserve = isRifle ? this.rifleReserve : this.pistolReserve;
+    if (mag >= maxMag || reserve <= 0) return;
+
+    this.isReloading = true;
+    this.inspectTimer = 0;
+    this.reloadTotalTime = isRifle ? (primarySpec.id === 'pkp' ? 2.15 : 1.45) : 1.1;
+    this.reloadTimer = this.reloadTotalTime;
+    this.reloadBoltDone = false;
+    this.isAiming = false;
+    this.audio.playReload();
+  }
+
+  private tryFireWeapon(): void {
+    if (
+      (this.isMultiplayer && !this.mpAlive) ||
+      this.cameraMode !== 'fps' ||
+      this.weaponSlot === 'tablet' ||
+      this.isReloading ||
+      this.grenadeThrowTimer > 0 ||
+      this.medkitAnimTimer > 0
+    ) {
+      return;
+    }
+    if (this.fireCooldown > 0) return;
+    this.inspectTimer = 0;
+
+    const isRifle = this.weaponSlot === 'rifle';
+    const primarySpec = PRIMARY_WEAPONS[this.activeLoadout.primary];
+    const secondarySpec = SECONDARY_WEAPONS[this.activeLoadout.secondary];
+    const weaponDmg = isRifle ? primarySpec.damage : secondarySpec.damage;
+    const weaponRange = isRifle ? primarySpec.range : 140;
+
+    if (isRifle) {
+      if (this.rifleMag <= 0) {
+        this.startReload();
+        return;
+      }
+      this.rifleMag--;
+      const autoCooldown = 60 / primarySpec.rpm;
+      this.fireCooldown = this.fireMode === 'auto' ? autoCooldown : Math.max(0.16, autoCooldown);
+    } else {
+      if (this.pistolMag <= 0) {
+        this.startReload();
+        return;
+      }
+      this.pistolMag--;
+      this.fireCooldown = 60 / secondarySpec.rpm;
+    }
+
+    this.audio.playGunshot(
+      isRifle ? primarySpec.id : secondarySpec.id,
+      undefined,
+      0.95 + Math.random() * 0.1
+    );
+    this.muzzleFlashTimer = 0.045;
+    this.boltKick = 1.0;
+    this.fpRig.muzzleFlash.visible = !(isRifle && primarySpec.suppressed);
+    this.fpRig.muzzleFlash.rotation.z = Math.random() * Math.PI;
+    this.fpRig.muzzleLight.intensity = isRifle && primarySpec.suppressed ? 1.1 : 3.8;
+
+    this.ejectCasing();
+
+    const gadgetRecoilMult = this.activeLoadout.gadget === 'rangefinder' ? 0.82 : 1.0;
+    const recoilMult = (this.isAiming ? 0.52 : 1.0) * gadgetRecoilMult;
+    const baseRecoil = isRifle ? primarySpec.recoil : secondarySpec.recoil;
+    this.recoilPitch += baseRecoil * recoilMult;
+    this.recoilYaw += (Math.random() - 0.5) * (baseRecoil * 0.65) * recoilMult;
+
+    const alertDist = isRifle && primarySpec.suppressed ? 18 : 62;
+    this.enemies.forEach((e) => {
+      if (!e.dead && e.pos.distanceTo(this.playerPos) < alertDist) {
+        e.alerted = true;
+        e.alertTimer = 15;
+      }
+    });
+
+    const baseSpread = isRifle ? primarySpec.spread : secondarySpec.spread;
+    const spread =
+      baseSpread *
+      (this.isAiming ? 0.25 : 1.18) *
+      (this.stance === 'prone' ? 0.55 : 1) *
+      gadgetRecoilMult;
+    _v1
+      .set((Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread, -1)
+      .normalize()
+      .applyQuaternion(this.camera.quaternion);
+
+    _v2.copy(this.camera.position).addScaledVector(_v1, 0.72);
+    _v2.y -= 0.06;
+    this.spawnTracer(_v2, _v1, 155, true, weaponDmg);
+
+    if (this.isMultiplayer && this.mpClient) {
+      this.mpClient.sendPlayerFire({
+        ox: _v2.x,
+        oy: _v2.y,
+        oz: _v2.z,
+        dx: _v1.x,
+        dy: _v1.y,
+        dz: _v1.z,
+        weaponId: isRifle ? primarySpec.id : secondarySpec.id,
+        slot: this.weaponSlot,
+      });
+    }
+
+    _raycaster.set(this.camera.position, _v1);
+    _raycaster.far = weaponRange;
+
+    // 1. Check enemy drones
+    for (let i = 0; i < this.enemyDrones.length; i++) {
+      const ed = this.enemyDrones[i];
+      if (ed.dead) continue;
+      const hits = _raycaster.intersectObject(ed.model.root, true);
+      if (hits.length > 0) {
+        ed.hp -= weaponDmg;
+        this.hitMarkerTimer = 0.16;
+        this.headshotMarker = false;
+        this.audio.playHitMarker(false);
+        if (ed.hp <= 0) {
+          ed.dead = true;
+          this.triggerExplosion(ed.pos.clone(), 4.5, 35, false);
+          this.scene.remove(ed.model.root);
+          this.dronesDestroyed++;
+          this.xpEarnedSession += 28;
+          if (this.gameMode === 'survival') this.modeScore += 160;
+          this.pushRadio('Сокол', 'Разведчик', 'Вражеский БПЛА сбит!');
+        }
+        return;
+      }
+    }
+
+    // 2. Check enemy soldiers
+    let bestEnemy: EnemyActor | null = null;
+    let bestDist = Infinity;
+    let isHeadshot = false;
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const en = this.enemies[i];
+      if (en.dead) continue;
+      const hits = _raycaster.intersectObjects(en.rig.hitMeshes, false);
+      if (hits.length > 0 && hits[0].distance < bestDist) {
+        bestDist = hits[0].distance;
+        bestEnemy = en;
+        isHeadshot = hits[0].object === en.rig.headMesh;
+      }
+    }
+
+    // 3. Check destructible barrels & crates
+    let bestDestIdx = -1;
+    let bestDestDist = Infinity;
+    for (let i = 0; i < this.collisions.destructibles.length; i++) {
+      const d = this.collisions.destructibles[i];
+      if (d.destroyed) continue;
+      const hits = _raycaster.intersectObject(d.mesh, true);
+      if (hits.length > 0 && hits[0].distance < bestDestDist) {
+        bestDestDist = hits[0].distance;
+        bestDestIdx = i;
+      }
+    }
+
+    // 4. Check training range steel targets
+    let bestTarget: SteelTargetActor | null = null;
+    let bestTargetDist = Infinity;
+    for (let i = 0; i < this.steelTargets.length; i++) {
+      const st = this.steelTargets[i];
+      if (st.downTimer > 0) continue;
+      const hits = _raycaster.intersectObject(st.plate, false);
+      if (hits.length > 0 && hits[0].distance < bestTargetDist) {
+        bestTargetDist = hits[0].distance;
+        bestTarget = st;
+      }
+    }
+
+    // 2.5 Check remote multiplayer players
+    let bestRemote: RemotePlayerActor | null = null;
+    let bestRemoteDist = Infinity;
+    let remoteHeadshot = false;
+    if (this.isMultiplayer) {
+      const isCoop = this.mpRoom?.mode === 'coop_defense' || this.mpRoom?.mode === 'coop_patrol';
+      const isFfa = this.mpRoom?.mode === 'ffa';
+      this.remotePlayers.forEach((rp) => {
+        if (!rp.alive) return;
+        if (!isFfa && (isCoop || rp.team === this.mpTeam)) return;
+        const hits = _raycaster.intersectObjects(rp.rig.hitMeshes, false);
+        if (hits.length > 0 && hits[0].distance < bestRemoteDist) {
+          bestRemoteDist = hits[0].distance;
+          bestRemote = rp;
+          remoteHeadshot = hits[0].object === rp.rig.headMesh;
+        }
+      });
+    }
+
+    const wallTargets: THREE.Object3D[] = this.terrainMesh
+      ? [this.terrainMesh, ...this.collisions.occluders]
+      : [...this.collisions.occluders];
+    const wallHits = _raycaster.intersectObjects(wallTargets, false);
+    const nearestWallDist = wallHits.length > 0 ? wallHits[0].distance : Infinity;
+
+    if (bestRemote && bestRemoteDist < nearestWallDist && bestRemoteDist < bestDist) {
+      this.hitMarkerTimer = 0.18;
+      this.headshotMarker = remoteHeadshot;
+      this.audio.playHitMarker(remoteHeadshot);
+      this.mpClient?.sendHitClaim(
+        (bestRemote as RemotePlayerActor).id,
+        remoteHeadshot,
+        isRifle ? primarySpec.id : secondarySpec.id
+      );
+      return;
+    }
+
+    if (bestTarget && bestTargetDist < nearestWallDist && bestTargetDist < bestDist) {
+      bestTarget.downTimer = 2.8;
+      this.trainingTargetsHit++;
+      this.modeScore += 50;
+      this.hitMarkerTimer = 0.16;
+      this.headshotMarker = false;
+      this.audio.playMetalHit(bestTarget.pos);
+      this.audio.playHitMarker(false);
+      return;
+    }
+
+    if (bestDestIdx >= 0 && bestDestDist <= nearestWallDist + 0.08 && bestDestDist < bestDist) {
+      const dmg = Math.round(weaponDmg * 0.8);
+      const kind = this.collisions.destructibles[bestDestIdx].kind;
+      this.damageDestructible(bestDestIdx, dmg);
+      this.hitMarkerTimer = 0.12;
+      this.headshotMarker = false;
+      if (kind !== 'glass') {
+        this.audio.playBulletImpact(this.collisions.destructibles[bestDestIdx].pos);
+      }
+      return;
+    }
+
+    if (bestEnemy && bestDist < nearestWallDist) {
+      const dmg = weaponDmg * (isHeadshot ? 2.2 : 1.0);
+      this.damageEnemy(bestEnemy, dmg, true, _v1.clone(), isHeadshot);
+      this.hitMarkerTimer = 0.18;
+      this.headshotMarker = isHeadshot;
+      this.audio.playHitMarker(isHeadshot);
+    } else if (wallHits.length > 0 && wallHits[0].distance < weaponRange) {
+      const pt = wallHits[0].point;
+      this.audio.playBulletImpact(pt);
+      if (this.smokes.length < 140) {
+        const sp = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.textures.smoke,
+            color: 0xc9bfa8,
+            transparent: true,
+            opacity: 0.58,
+            depthWrite: false,
+          })
+        );
+        sp.position.copy(pt);
+        sp.scale.setScalar(0.32);
+        this.scene.add(sp);
+        this.smokes.push({
+          sprite: sp,
+          vel: new THREE.Vector3(0, 0.9, 0),
+          life: 0,
+          maxLife: 0.4,
+          startScale: 0.3,
+          endScale: 0.95,
+        });
+      }
+
+      if (this.sparks.length < 90) {
+        const sparkMat = new THREE.SpriteMaterial({
+          map: this.textures.spark,
+          color: 0xffc966,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const spark = new THREE.Sprite(sparkMat);
+        spark.position.copy(pt);
+        spark.scale.setScalar(0.35);
+        this.scene.add(spark);
+        this.sparks.push({
+          sprite: spark,
+          vel: new THREE.Vector3((Math.random() - 0.5) * 4, 2 + Math.random() * 2, (Math.random() - 0.5) * 4),
+          life: 0,
+          maxLife: 0.16,
+        });
+      }
+    }
+  }
+
+  private ejectCasing(): void {
+    const mesh = new THREE.Mesh(this.casingGeo, this.casingMat);
+    _v3.set(0.14, -0.1, -0.22).applyMatrix4(this.camera.matrixWorld);
+    mesh.position.copy(_v3);
+
+    _right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const vel = _right
+      .clone()
+      .multiplyScalar(2.4 + Math.random() * 1.1)
+      .add(new THREE.Vector3(0, 1.8 + Math.random() * 0.6, 0));
+
+    this.scene.add(mesh);
+    this.casings.push({
+      mesh,
+      vel,
+      rotVel: new THREE.Vector3(12, 18, 9),
+      life: 1.2,
+    });
+  }
+
+  private damageEnemy(
+    enemy: EnemyActor,
+    dmg: number,
+    byPlayer: boolean,
+    hitDir?: THREE.Vector3,
+    isHeadshot = false
+  ): void {
+    if (enemy.dead) return;
+    enemy.hp -= dmg;
+    enemy.alerted = true;
+    enemy.alertTimer = 18;
+    enemy.flinchTimer = 0.25;
+
+    if (this.smokes.length < 140) {
+      const puff = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.textures.smoke,
+          color: 0x802b24,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        })
+      );
+      puff.position.copy(enemy.pos).add(new THREE.Vector3(0, 1.2, 0));
+      puff.scale.setScalar(0.5);
+      this.scene.add(puff);
+      this.smokes.push({
+        sprite: puff,
+        vel: new THREE.Vector3(0, 0.7, 0),
+        life: 0,
+        maxLife: 0.45,
+        startScale: 0.4,
+        endScale: 1.1,
+      });
+    }
+
+    if (enemy.hp <= 0) {
+      enemy.dead = true;
+      enemy.deathTimer = 0;
+      enemy.rig.muzzleFlash.visible = false;
+      const impulse = hitDir
+        ? hitDir.clone().multiplyScalar(isHeadshot ? 7.5 : 5.2).add(new THREE.Vector3(0, 1.4, 0))
+        : new THREE.Vector3((Math.random() - 0.5) * 3, 1.2, (Math.random() - 0.5) * 3);
+      enemy.ragdoll = createSoldierRagdoll(enemy.pos, enemy.yaw, impulse, isHeadshot);
+      if (byPlayer) {
+        this.kills++;
+        if (isHeadshot) this.headshots++;
+        this.xpEarnedSession += isHeadshot ? 28 : 18;
+        if (this.gameMode === 'survival') this.modeScore += isHeadshot ? 150 : 100;
+      }
+    }
+  }
+
+  private spawnTracer(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    speed: number,
+    fromAlly: boolean,
+    damage: number
+  ): void {
+    const mesh = new THREE.Mesh(
+      this.tracerGeo,
+      fromAlly ? this.allyTracerMat : this.enemyTracerMat
+    );
+    mesh.position.copy(origin);
+    _v4.copy(origin).add(dir);
+    mesh.lookAt(_v4);
+    this.scene.add(mesh);
+
+    this.tracers.push({
+      mesh,
+      pos: origin.clone(),
+      vel: dir.clone().multiplyScalar(speed),
+      life: 0.85,
+      fromAlly,
+      damage,
+    });
+  }
+
+  private applyPlayerDamage(amount: number, sourcePos?: THREE.Vector3): void {
+    if (this.missionEnded) return;
+    const helmetSpec = HELMETS[this.activeLoadout.helmet];
+    let hpDmg = amount;
+    if (this.armor > 0) {
+      const absorbRatio = Math.min(0.75, 0.56 + helmetSpec.headshotResist * 0.22);
+      const absorbed = Math.min(this.armor, amount * absorbRatio);
+      this.armor = Math.max(0, this.armor - absorbed);
+      hpDmg = Math.max(1, amount - absorbed);
+    }
+    this.hp = Math.max(0, this.hp - hpDmg);
+    this.damageFlashTimer = 0.42;
+    if (sourcePos) {
+      const worldAngle = Math.atan2(
+        sourcePos.x - this.playerPos.x,
+        sourcePos.z - this.playerPos.z
+      );
+      this.damageDirectionAngle = worldAngle + this.playerYaw;
+    }
+    if (this.hp <= 0) {
+      if (this.isMultiplayer) {
+        this.hp = 1;
+        return;
+      }
+      this.missionEnded = true;
+      this.audio.updateVehicleAudio(null, 0);
+      if (document.pointerLockElement) document.exitPointerLock();
+      this.callbacks.onMissionFailed(
+        'Боец получил смертельные ранения в ходе операции.',
+        this.buildCompletionStats(0)
+      );
+    }
+  }
+
+  private computeEwInterference(pos: THREE.Vector3): { ew: number; signal: number } {
+    let maxEw = 0;
+    for (let i = 0; i < this.ewZones.length; i++) {
+      const ez = this.ewZones[i];
+      if (ez.disabled) continue;
+      const dist = Math.hypot(pos.x - ez.x, pos.z - ez.z);
+      if (dist < ez.radius) {
+        const factor = 1 - dist / ez.radius;
+        maxEw = Math.max(maxEw, THREE.MathUtils.clamp(factor * 1.18, 0, 1));
+      }
+    }
+    let distAtten = 0;
+    if (this.cameraMode === 'recon_drone') {
+      const d = pos.distanceTo(this.playerPos);
+      if (d > 85) distAtten = THREE.MathUtils.clamp((d - 85) / 80, 0, 0.55);
+    }
+    const charSignal = this.activeLoadout.character
+      ? computeCharacterStats(this.activeLoadout.character).signalBonus / 100
+      : 0;
+    const packBoost = Math.max(BACKPACKS[this.activeLoadout.backpack].signalBoost, charSignal);
+    const droneOp = this.squad.find((s) => s.classId === 'drone_op' && s.state !== 'DOWNED');
+    const squadBoost = droneOp ? 0.1 + droneOp.level * 0.015 : 0;
+    const combinedEw = THREE.MathUtils.clamp(maxEw + distAtten - packBoost - squadBoost, 0, 1);
+    const signal = Math.round((1 - combinedEw) * 100);
+    return { ew: combinedEw, signal };
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+
+    const now = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+
+    if ((!this.paused || this.isMultiplayer) && !this.missionEnded) {
+      this.elapsed += dt;
+      this.missionTimer += dt;
+      this.updateSimulation(dt);
+    }
+
+    for (let i = 0; i < this.lodObjects.length; i++) {
+      this.lodObjects[i].update(this.camera);
+    }
+
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum >= 0.055) {
+      this.hudEmitAccum = 0;
+      this.emitHudSnapshot();
+    }
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private updateSimulation(dt: number): void {
+    this.windUniforms.uTime.value = this.elapsed;
+    this.skyDome.uniforms.uTime.value = this.elapsed;
+    this.skyDome.mesh.position.copy(this.camera.position);
+
+    this.updateWeatherParticles(dt);
+    this.updateTimeOfDay(dt);
+
+    // Smooth interactive door swing animation
+    for (let i = 0; i < this.collisions.doors.length; i++) {
+      const door = this.collisions.doors[i];
+      const target = door.isOpen ? door.openYaw : door.closedYaw;
+      if (Math.abs(door.currentYaw - target) > 0.005) {
+        door.currentYaw = THREE.MathUtils.damp(door.currentYaw, target, 8, dt);
+        door.pivot.rotation.y = door.currentYaw;
+      }
+    }
+
+    // Smoking wrecked BTR plumes
+    this.wreckSmokeTimer -= dt;
+    if (this.wreckSmokeTimer <= 0) {
+      this.wreckSmokeTimer = 0.28;
+      for (let i = 0; i < this.wreckPositions.length; i++) {
+        const wp = this.wreckPositions[i];
+        if (wp.distanceTo(this.camera.position) < 135 && this.smokes.length < 130) {
+          const mat = new THREE.SpriteMaterial({
+            map: this.textures.smoke,
+            color: 0x262624,
+            transparent: true,
+            opacity: 0.52,
+            depthWrite: false,
+          });
+          const sp = new THREE.Sprite(mat);
+          sp.position.set(
+            wp.x + (Math.random() - 0.5) * 0.7,
+            wp.y + 0.2,
+            wp.z + (Math.random() - 0.5) * 0.7
+          );
+          sp.scale.setScalar(0.95);
+          this.scene.add(sp);
+          this.smokes.push({
+            sprite: sp,
+            vel: new THREE.Vector3(this.windUniforms.uWind.value * 0.65, 2.2 + Math.random() * 0.9, 0.3),
+            life: 0,
+            maxLife: 3.6,
+            startScale: 0.95,
+            endScale: 4.8,
+          });
+        }
+      }
+    }
+
+    // Extraction helicopter sequence during Alpine Base / Multi-Stage final stage
+    const heliActive =
+      (this.mission.mapId === 'alpine_base' || this.gameMode === 'multi_stage') &&
+      this.stageIndex === 2;
+    this.heliModel.root.visible = heliActive;
+    if (heliActive) {
+      this.heliApproachProgress = Math.min(1, this.stageHoldTimer / 22);
+      const t = THREE.MathUtils.smoothstep(this.heliApproachProgress, 0, 1);
+      const startX = -55;
+      const startY = this.evacFlarePos.y + 38;
+      const startZ = 130;
+      const targetY = this.evacFlarePos.y + 4.3 + Math.sin(this.elapsed * 1.4) * 0.35;
+      this.heliModel.root.position.set(
+        THREE.MathUtils.lerp(startX, this.evacFlarePos.x, t),
+        THREE.MathUtils.lerp(startY, targetY, t),
+        THREE.MathUtils.lerp(startZ, this.evacFlarePos.z, t)
+      );
+      this.heliModel.root.rotation.set(
+        (1 - t) * 0.16 + Math.sin(this.elapsed * 0.9) * 0.025,
+        Math.PI * 0.85,
+        (1 - t) * -0.14 + Math.cos(this.elapsed * 1.1) * 0.03
+      );
+      this.heliModel.mainRotor.rotation.y += dt * 26;
+      this.heliModel.tailRotor.rotation.x += dt * 38;
+      if (this.heliApproachProgress > 0.65 && Math.random() < dt * 7 && this.smokes.length < 130) {
+        const dustMat = new THREE.SpriteMaterial({
+          map: this.textures.smoke,
+          color: 0xdce4eb,
+          transparent: true,
+          opacity: 0.36,
+          depthWrite: false,
+        });
+        const sp = new THREE.Sprite(dustMat);
+        const ang = Math.random() * Math.PI * 2;
+        sp.position.set(
+          this.evacFlarePos.x + Math.cos(ang) * 3.2,
+          this.evacFlarePos.y + 0.35,
+          this.evacFlarePos.z + Math.sin(ang) * 3.2
+        );
+        sp.scale.setScalar(1.2);
+        this.scene.add(sp);
+        this.smokes.push({
+          sprite: sp,
+          vel: new THREE.Vector3(Math.cos(ang) * 4.5, 0.85, Math.sin(ang) * 4.5),
+          life: 0,
+          maxLife: 1.1,
+          startScale: 1.2,
+          endScale: 3.4,
+        });
+      }
+    }
+
+    this.artilleryTimer -= dt;
+    if (this.artilleryTimer <= 0) {
+      this.artilleryTimer = 14 + Math.random() * 14;
+      _v1.set(
+        this.playerPos.x + (Math.random() - 0.5) * 140,
+        this.playerPos.y + 8,
+        this.playerPos.z + 45 + Math.random() * 55
+      );
+      this.audio.playExplosion(_v1, true);
+    }
+
+    this.evacSmokeTimer -= dt;
+    if (
+      this.evacSmokeTimer <= 0 &&
+      this.mission.mapId === 'alpine_base' &&
+      this.smokes.length < 130
+    ) {
+      this.evacSmokeTimer = 0.25;
+      const mat = new THREE.SpriteMaterial({
+        map: this.textures.smoke,
+        color: 0x45c468,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+      });
+      const sp = new THREE.Sprite(mat);
+      sp.position.set(
+        this.evacFlarePos.x + (Math.random() - 0.5) * 0.8,
+        this.evacFlarePos.y + 0.4,
+        this.evacFlarePos.z + (Math.random() - 0.5) * 0.8
+      );
+      sp.scale.setScalar(0.9);
+      this.scene.add(sp);
+      this.smokes.push({
+        sprite: sp,
+        vel: new THREE.Vector3(0.45, 2.2, 0.2),
+        life: 0,
+        maxLife: 3.2,
+        startScale: 0.8,
+        endScale: 4.5,
+      });
+    }
+
+    this.ewZones.forEach((ez) => {
+      if (!ez.disabled) {
+        const node = this.jammerNodes.get(ez.id);
+        const beacon = node?.getObjectByName('beacon');
+        if (beacon) beacon.scale.setScalar(0.85 + Math.sin(this.elapsed * 8) * 0.25);
+        const ring = node?.getObjectByName('waveRing') as THREE.Mesh | undefined;
+        if (ring) {
+          const cycle = (this.elapsed * 0.85) % 1;
+          ring.scale.setScalar(1 + cycle * 4.5);
+          (ring.material as THREE.MeshBasicMaterial).opacity = (1 - cycle) * 0.55;
+        }
+      }
+    });
+
+    if (this.fireCooldown > 0) this.fireCooldown -= dt;
+    if (this.fpvCooldown > 0) this.fpvCooldown = Math.max(0, this.fpvCooldown - dt);
+    if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+      if (this.damageFlashTimer <= 0) this.damageDirectionAngle = null;
+    }
+    if (this.ewSignalDisconnectedCooldown > 0) this.ewSignalDisconnectedCooldown -= dt;
+    if (this.squadCalloutCooldown > 0) this.squadCalloutCooldown -= dt;
+    if (this.dokHealCooldown > 0) this.dokHealCooldown -= dt;
+
+    if (this.grenadeThrowTimer > 0) {
+      this.grenadeThrowTimer -= dt;
+      if (this.grenadeThrowTimer <= 0) {
+        this.fpRig.grenadeGroup.visible = false;
+      }
+    }
+
+    if (this.medkitAnimTimer > 0) {
+      this.medkitAnimTimer -= dt;
+      if (this.medkitAnimTimer <= 0) {
+        this.fpRig.medkitGroup.visible = false;
+      }
+    }
+
+    if (this.muzzleFlashTimer > 0) {
+      this.muzzleFlashTimer -= dt;
+      if (this.muzzleFlashTimer <= 0) {
+        this.fpRig.muzzleFlash.visible = false;
+        this.fpRig.muzzleLight.intensity = 0;
+      }
+    }
+
+    if (this.eventBannerTimer > 0) {
+      this.eventBannerTimer -= dt;
+      if (this.eventBannerTimer <= 0) {
+        this.activeEventBanner = null;
+      }
+    }
+
+    if (this.isReloading) {
+      this.reloadTimer -= dt;
+      const prog = 1 - Math.max(0, this.reloadTimer) / this.reloadTotalTime;
+      if (!this.reloadBoltDone && prog > 0.84) {
+        this.reloadBoltDone = true;
+        this.boltKick = 0.72;
+      }
+      if (this.reloadTimer <= 0) {
+        this.isReloading = false;
+        this.fpRig.rifleMag.position.set(0, 0, 0);
+        this.fpRig.rifleMag.rotation.set(0, 0, 0);
+        if (this.weaponSlot === 'rifle') {
+          const maxMag = PRIMARY_WEAPONS[this.activeLoadout.primary].magSize;
+          const need = maxMag - this.rifleMag;
+          const take = Math.min(need, this.rifleReserve);
+          this.rifleMag += take;
+          this.rifleReserve -= take;
+        } else if (this.weaponSlot === 'pistol') {
+          const maxMag = SECONDARY_WEAPONS[this.activeLoadout.secondary].magSize;
+          const need = maxMag - this.pistolMag;
+          const take = Math.min(need, this.pistolReserve);
+          this.pistolMag += take;
+          this.pistolReserve -= take;
+        }
+      }
+    }
+
+    const autoRifle = this.weaponSlot === 'rifle' && this.fireMode === 'auto';
+    const autoPistol =
+      this.weaponSlot === 'pistol' && SECONDARY_WEAPONS[this.activeLoadout.secondary].auto;
+    if (this.mouseDownLeft && this.cameraMode === 'fps' && (autoRifle || autoPistol)) {
+      this.tryFireWeapon();
+    }
+
+    if (this.isMultiplayer && !this.mpAlive) {
+      this.mpRespawnTimer = Math.max(0, this.mpRespawnTimer - dt);
+      this.playerVel.set(0, 0, 0);
+    } else if (this.cameraMode === 'fps') {
+      this.updatePlayerMovement(dt);
+      this.updateFirstPersonViewmodel(dt);
+      this.droneBattery = Math.min(100, this.droneBattery + dt * 7.5);
+    } else if (this.cameraMode === 'vehicle') {
+      this.updateVehicle(dt);
+      this.droneBattery = Math.min(100, this.droneBattery + dt * 6.5);
+    } else if (this.cameraMode === 'recon_drone') {
+      this.updateReconDrone(dt);
+    } else if (this.cameraMode === 'fpv_drone') {
+      this.updateFpvDrone(dt);
+    }
+
+    if (this.gameMode === 'training') {
+      this.droneBattery = 100;
+      this.fpvCooldown = Math.min(this.fpvCooldown, 3);
+    }
+
+    if (this.isMultiplayer) {
+      this.updateRemotePlayers(dt);
+      this.mpSyncAccum += dt;
+      if (this.mpSyncAccum >= 0.05 && this.mpClient && this.mpAlive) {
+        this.mpSyncAccum = 0;
+        const speed = Math.hypot(this.playerVel.x, this.playerVel.z);
+        const animMode: RemoteAnimMode =
+          this.stance === 'crouch' || this.stance === 'prone'
+            ? 'crouch'
+            : speed > 4.6
+            ? 'run'
+            : speed > 0.45
+            ? 'walk'
+            : 'idle';
+        this.mpClient.sendPlayerState({
+          x: this.playerPos.x,
+          y: this.playerPos.y,
+          z: this.playerPos.z,
+          yaw: this.playerYaw,
+          pitch: this.playerPitch,
+          stance: this.stance,
+          animMode,
+          weaponSlot: this.weaponSlot,
+          flashlightOn: this.flashlightOn,
+        });
+      }
+    }
+
+    const runSingleplayerAI =
+      !this.isMultiplayer ||
+      this.mpRoom?.mode === 'coop_defense' ||
+      this.mpRoom?.mode === 'coop_patrol';
+    if (runSingleplayerAI) {
+      this.updateSquadAI(dt);
+      this.updateAllyPatrols(dt);
+      this.updateEnemyAI(dt);
+      this.resolveActorPairSeparation();
+      this.updateEnemyDrones(dt);
+    }
+    this.updateTracers(dt);
+    this.updateCasings(dt);
+    this.updateGrenades(dt);
+    this.updateDebris(dt);
+    this.updateSmokes(dt);
+    this.updateVfx(dt);
+    this.updateLivingWorld(dt);
+    this.updateSteelTargets(dt);
+    this.updateInteractions(dt);
+    if (!this.isMultiplayer) {
+      if (this.gameMode === 'campaign' || this.gameMode === 'multi_stage') {
+        this.updateMissionStages(dt);
+      }
+      this.updateModeLogic(dt);
+    }
+
+    const camPos = this.camera.position;
+    _forward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const activeEw = this.computeEwInterference(
+      this.cameraMode === 'recon_drone'
+        ? this.reconDronePos
+        : this.cameraMode === 'fpv_drone'
+        ? this.fpvDronePos
+        : this.playerPos
+    ).ew;
+    const rainInt =
+      this.activeWeather === 'storm' ? 1.0 : this.activeWeather === 'rain' ? 0.72 : 0;
+    const nearestED = this.findNearestEnemyDrone();
+    const riverDist = hasRiverOnMap(this.mission.mapId)
+      ? distanceToRiver(this.playerPos.x, this.playerPos.z, this.mission.mapId)
+      : 999;
+    const riverProx = riverDist < 24 ? 1 - riverDist / 24 : 0;
+
+    this.audio.updateListenerAndEnvironment(
+      camPos,
+      _forward,
+      _up,
+      this.windUniforms.uWind.value * 0.5,
+      rainInt,
+      this.mission.mapId === 'forest_frontier',
+      activeEw,
+      this.cameraMode === 'recon_drone' || this.cameraMode === 'fpv_drone',
+      this.cameraMode === 'recon_drone' ? this.reconDroneVel.length() : 12,
+      nearestED,
+      heliActive ? this.heliModel.root.position : null,
+      this.elapsed,
+      riverProx
+    );
+
+    if (this.cameraMode === 'vehicle' && this.activeVehicle) {
+      const maxSpd = Math.max(1, this.activeVehicle.spec.maxSpeed);
+      this.audio.updateVehicleAudio(
+        this.activeVehicle.kind,
+        Math.abs(this.activeVehicle.speed) / maxSpd
+      );
+    } else {
+      this.audio.updateVehicleAudio(null, 0);
+    }
+    const inCombat = this.enemies.some((e) => !e.dead && e.alerted);
+    this.audio.updateMusic(inCombat, false);
+  }
+
+  private resolveActorPairSeparation(): void {
+    const actors: THREE.Vector3[] = [];
+    if (this.cameraMode === 'fps') {
+      actors.push(this.playerPos);
+    }
+    for (let i = 0; i < this.squad.length; i++) {
+      if (this.squad[i].state !== 'DOWNED') actors.push(this.squad[i].pos);
+    }
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (!this.enemies[i].dead) actors.push(this.enemies[i].pos);
+    }
+
+    const minDist = 0.86;
+    const minDistSq = minDist * minDist;
+    for (let i = 0; i < actors.length; i++) {
+      for (let j = i + 1; j < actors.length; j++) {
+        const a = actors[i];
+        const b = actors[j];
+        if (Math.abs(a.y - b.y) > 1.7) continue;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDistSq && dSq > 0.0001) {
+          const d = Math.sqrt(dSq);
+          const overlap = (minDist - d) * 0.5;
+          const nx = dx / d;
+          const nz = dz / d;
+          if (i === 0 && this.cameraMode === 'fps') {
+            a.x -= nx * overlap * 0.4;
+            a.z -= nz * overlap * 0.4;
+            b.x += nx * overlap * 1.6;
+            b.z += nz * overlap * 1.6;
+          } else {
+            a.x -= nx * overlap;
+            a.z -= nz * overlap;
+            b.x += nx * overlap;
+            b.z += nz * overlap;
+          }
+        }
+      }
+    }
+  }
+
+  private updateWeatherParticles(dt: number): void {
+    const center = this.camera.position;
+    const dustAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < dustAttr.count; i++) {
+      let x = dustAttr.getX(i) + dt * 0.4;
+      let y = dustAttr.getY(i) + Math.sin(this.elapsed + i) * dt * 0.15;
+      let z = dustAttr.getZ(i);
+      if (x - center.x > 20) x -= 40;
+      if (x - center.x < -20) x += 40;
+      if (z - center.z > 20) z -= 40;
+      if (z - center.z < -20) z += 40;
+      if (y < center.y - 2) y = center.y + 6;
+      if (y > center.y + 7) y = center.y - 1;
+      dustAttr.setXYZ(i, x, y, z);
+    }
+    dustAttr.needsUpdate = true;
+
+    const showRain =
+      this.settings.rainEnabled &&
+      (this.activeWeather === 'rain' || this.activeWeather === 'storm');
+    this.rainPoints.visible = showRain;
+    if (showRain) {
+      const rainAttr = this.rainPoints.geometry.attributes.position as THREE.BufferAttribute;
+      const fallSpeed = this.activeWeather === 'storm' ? 24 : 18;
+      for (let i = 0; i < rainAttr.count; i++) {
+        let x = rainAttr.getX(i) - dt * 2.5;
+        let y = rainAttr.getY(i) - dt * fallSpeed;
+        let z = rainAttr.getZ(i);
+        if (y < center.y - 3) y = center.y + 15;
+        if (x - center.x > 17) x -= 34;
+        if (x - center.x < -17) x += 34;
+        if (z - center.z > 17) z -= 34;
+        if (z - center.z < -17) z += 34;
+        rainAttr.setXYZ(i, x, y, z);
+      }
+      rainAttr.needsUpdate = true;
+    }
+
+    const showSnow = this.settings.rainEnabled && this.activeWeather === 'snow';
+    this.snowPoints.visible = showSnow;
+    if (showSnow) {
+      const snowAttr = this.snowPoints.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < snowAttr.count; i++) {
+        let x = snowAttr.getX(i) + Math.sin(this.elapsed * 0.9 + i * 0.37) * dt * 1.15 - dt * 0.6;
+        let y = snowAttr.getY(i) - dt * (2.6 + (i % 5) * 0.25);
+        let z = snowAttr.getZ(i) + Math.cos(this.elapsed * 0.7 + i * 0.51) * dt * 0.85;
+        if (y < center.y - 3) y = center.y + 15;
+        if (x - center.x > 18) x -= 36;
+        if (x - center.x < -18) x += 36;
+        if (z - center.z > 18) z -= 36;
+        if (z - center.z < -18) z += 36;
+        snowAttr.setXYZ(i, x, y, z);
+      }
+      snowAttr.needsUpdate = true;
+    }
+  }
+
+  private updatePlayerMovement(dt: number): void {
+    const moveFwd =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const moveSide =
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+
+    const wantsSprint =
+      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+      moveFwd > 0 &&
+      !this.isAiming &&
+      this.stance === 'stand' &&
+      this.stamina > 5;
+    this.isSprinting = wantsSprint;
+
+    if (wantsSprint) {
+      this.stamina = Math.max(0, this.stamina - dt * 18);
+    } else {
+      this.stamina = Math.min(100, this.stamina + dt * 14);
+    }
+
+    const vestPenalty = VESTS[this.activeLoadout.vest].movePenalty;
+    const charMobility = this.activeLoadout.character
+      ? computeCharacterStats(this.activeLoadout.character).mobilityPct / 100
+      : 1 - vestPenalty;
+    const baseSpeed =
+      (this.stance === 'prone'
+        ? 2.1
+        : this.stance === 'crouch'
+        ? 3.3
+        : wantsSprint
+        ? 8.3
+        : this.isAiming
+        ? 3.4
+        : 5.5) * charMobility;
+
+    _forward.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
+    _right.set(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
+
+    _v1.set(0, 0, 0).addScaledVector(_forward, moveFwd).addScaledVector(_right, moveSide);
+    if (_v1.lengthSq() > 0) _v1.normalize();
+
+    this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _v1.x * baseSpeed, 12, dt);
+    this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _v1.z * baseSpeed, 12, dt);
+    this.playerVel.y -= 18.5 * dt;
+
+    this.playerPos.x += this.playerVel.x * dt;
+    this.playerPos.y += this.playerVel.y * dt;
+    this.playerPos.z += this.playerVel.z * dt;
+
+    // 0.56 collision radius completely prevents viewmodel / camera clipping into walls
+    resolveCharacterCollisions(this.playerPos, 0.56, this.collisions);
+
+    const floor = walkableHeightAt(this.playerPos.x, this.playerPos.z, this.playerPos.y, this.collisions);
+    if (this.playerPos.y <= floor.y + 0.04) {
+      this.playerPos.y = floor.y;
+      this.playerVel.y = 0;
+      this.onGround = true;
+    }
+
+    const targetEye = this.stance === 'prone' ? 0.45 : this.stance === 'crouch' ? 1.05 : 1.68;
+    this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 11, dt);
+
+    const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+    let bobY = 0;
+    if (horizSpeed > 0.6 && this.onGround) {
+      const rate = wantsSprint ? 12.5 : 8.5;
+      this.stridePhase += dt * rate;
+      bobY = Math.sin(this.stridePhase * 2) * (wantsSprint ? 0.045 : 0.025);
+      if (Math.floor(this.stridePhase / Math.PI) !== Math.floor(this.lastStepPhase / Math.PI)) {
+        const surf = surfaceTypeAt(this.playerPos.x, this.playerPos.z, floor.surface, this.mission.mapId);
+        this.audio.playFootstep(surf, wantsSprint);
+
+        if (
+          !floor.surface &&
+          (surf === 'snow' || surf === 'dirt' || surf === 'forest' || surf === 'rubble') &&
+          this.playerPos.distanceTo(this.lastFootprintPos) > 0.72
+        ) {
+          this.lastFootprintPos.copy(this.playerPos);
+          this.footprintStepRight = !this.footprintStepRight;
+          const sideSign = this.footprintStepRight ? 1 : -1;
+          const fp = new THREE.Mesh(this.footprintGeo, this.footprintMat);
+          fp.position.set(
+            this.playerPos.x + Math.cos(this.playerYaw) * 0.14 * sideSign,
+            floor.y + 0.028,
+            this.playerPos.z - Math.sin(this.playerYaw) * 0.14 * sideSign
+          );
+          fp.rotation.y = this.playerYaw;
+          this.scene.add(fp);
+          this.footprints.push(fp);
+          if (this.footprints.length > 44) {
+            const oldFp = this.footprints.shift()!;
+            this.scene.remove(oldFp);
+          }
+        }
+      }
+      this.lastStepPhase = this.stridePhase;
+    }
+
+    this.recoilPitch = THREE.MathUtils.damp(this.recoilPitch, 0, 11, dt);
+    this.recoilYaw = THREE.MathUtils.damp(this.recoilYaw, 0, 11, dt);
+    this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 5.5, dt);
+    this.cameraRoll = THREE.MathUtils.damp(this.cameraRoll, -moveSide * 0.018, 10, dt);
+
+    const shakeMag = this.shakeIntensity * this.shakeIntensity * 0.045;
+    const shakePitch = Math.sin(this.elapsed * 47) * shakeMag;
+    const shakeYaw = Math.cos(this.elapsed * 41) * shakeMag;
+    const shakeRoll = Math.sin(this.elapsed * 53) * shakeMag * 1.4;
+
+    this.camera.position.set(
+      this.playerPos.x,
+      this.playerPos.y + this.eyeHeight + bobY,
+      this.playerPos.z
+    );
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.playerYaw + this.recoilYaw + shakeYaw;
+    this.camera.rotation.x = THREE.MathUtils.clamp(
+      this.playerPitch + this.recoilPitch + shakePitch,
+      -1.45,
+      1.45
+    );
+    this.camera.rotation.z = this.cameraRoll + shakeRoll;
+
+    const opticFov = OPTICS[this.activeLoadout.optic].adsFov;
+    const targetFov =
+      this.isAiming && this.weaponSlot !== 'tablet'
+        ? Math.min(this.settings.fov * 0.85, opticFov)
+        : this.settings.fov;
+    if (Math.abs(this.camera.fov - targetFov) > 0.1) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private updateFirstPersonViewmodel(dt: number): void {
+    this.swayX = THREE.MathUtils.damp(this.swayX, 0, 9, dt);
+    this.swayY = THREE.MathUtils.damp(this.swayY, 0, 9, dt);
+    this.boltKick = THREE.MathUtils.damp(this.boltKick, 0, 26, dt);
+
+    this.fpRig.rifleBolt.position.z = -0.26 + this.boltKick * 0.065;
+    this.fpRig.pistolSlide.position.z = -0.34 + this.boltKick * 0.045;
+    this.fpRig.laserBeam.visible = this.weaponSlot === 'rifle' && this.isAiming && !this.isReloading;
+
+    // Medkit bandaging swing animation
+    if (this.medkitAnimTimer > 0) {
+      this.fpRig.medkitGroup.position.y = Math.sin((this.medkitAnimTimer / 0.9) * Math.PI) * 0.14;
+      this.fpRig.medkitGroup.rotation.z = -0.25 + Math.cos(this.elapsed * 14) * 0.12;
+      this.fpRig.rifleGroup.visible = false;
+      this.fpRig.pistolGroup.visible = false;
+    } else {
+      this.fpRig.rifleGroup.visible = this.weaponSlot === 'rifle';
+      this.fpRig.pistolGroup.visible = this.weaponSlot === 'pistol';
+    }
+
+    if (this.isReloading && this.weaponSlot === 'rifle') {
+      const prog = 1 - Math.max(0, this.reloadTimer) / this.reloadTotalTime;
+      if (prog < 0.2) {
+        const k = prog / 0.2;
+        this.fpRig.rifleMag.position.y = -0.22 * k;
+        this.fpRig.rifleMag.rotation.x = 0.2 * k;
+      } else if (prog < 0.72) {
+        this.fpRig.rifleMag.position.y = -0.22;
+        this.fpRig.rifleMag.rotation.x = 0.2;
+      } else {
+        const k = 1 - Math.min(1, (prog - 0.72) / 0.14);
+        this.fpRig.rifleMag.position.y = -0.22 * k;
+        this.fpRig.rifleMag.rotation.x = 0.2 * k;
+      }
+    } else {
+      this.fpRig.rifleMag.position.y = THREE.MathUtils.damp(this.fpRig.rifleMag.position.y, 0, 14, dt);
+      this.fpRig.rifleMag.rotation.x = THREE.MathUtils.damp(this.fpRig.rifleMag.rotation.x, 0, 14, dt);
+    }
+
+    const activeGroup =
+      this.weaponSlot === 'rifle'
+        ? this.fpRig.rifleGroup
+        : this.weaponSlot === 'pistol'
+        ? this.fpRig.pistolGroup
+        : this.fpRig.tabletGroup;
+
+    if (this.inspectTimer > 0) {
+      this.inspectTimer = Math.max(0, this.inspectTimer - dt);
+    }
+    const inspectBlend =
+      this.inspectTimer > 0
+        ? Math.sin((1 - this.inspectTimer / this.inspectDuration) * Math.PI)
+        : 0;
+
+    const sprintingPose = this.isSprinting && !this.isReloading && this.weaponSlot !== 'tablet';
+    const baseX =
+      (this.isAiming
+        ? 0
+        : this.weaponSlot === 'tablet'
+        ? 0
+        : sprintingPose
+        ? 0.14
+        : 0.21) -
+      inspectBlend * 0.08;
+    const baseY =
+      (this.isAiming
+        ? this.weaponSlot === 'rifle'
+          ? -0.072
+          : -0.045
+        : this.weaponSlot === 'tablet'
+        ? -0.06
+        : sprintingPose
+        ? -0.275
+        : -0.215) +
+      inspectBlend * 0.055;
+    const baseZ = (this.isAiming ? 0.02 : -0.08) + inspectBlend * 0.07;
+
+    const reloadDip = this.isReloading
+      ? Math.sin((this.reloadTimer / this.reloadTotalTime) * Math.PI) * 0.14
+      : 0;
+    const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+    const walkBobX = horizSpeed > 0.5 ? Math.cos(this.stridePhase) * (sprintingPose ? 0.02 : 0.01) : 0;
+    const walkBobY = horizSpeed > 0.5 ? Math.abs(Math.sin(this.stridePhase)) * (sprintingPose ? 0.022 : 0.012) : 0;
+
+    activeGroup.position.x = THREE.MathUtils.damp(
+      activeGroup.position.x,
+      baseX + this.swayX + walkBobX,
+      15,
+      dt
+    );
+    activeGroup.position.y = THREE.MathUtils.damp(
+      activeGroup.position.y,
+      baseY + this.swayY - walkBobY - reloadDip,
+      15,
+      dt
+    );
+    activeGroup.position.z = THREE.MathUtils.damp(
+      activeGroup.position.z,
+      baseZ + this.recoilPitch * 0.9,
+      16,
+      dt
+    );
+    activeGroup.rotation.x = THREE.MathUtils.damp(
+      activeGroup.rotation.x,
+      this.recoilPitch * 1.5 - (this.isReloading ? 0.32 : sprintingPose ? 0.26 : 0) + inspectBlend * 0.14,
+      14,
+      dt
+    );
+    activeGroup.rotation.y = THREE.MathUtils.damp(
+      activeGroup.rotation.y,
+      (sprintingPose ? 0.42 : this.isReloading ? 0.22 : 0) - inspectBlend * 0.52,
+      12,
+      dt
+    );
+    activeGroup.rotation.z = THREE.MathUtils.damp(
+      activeGroup.rotation.z,
+      (sprintingPose ? 0.16 : 0) + inspectBlend * 0.28,
+      12,
+      dt
+    );
+  }
+
+  private updateReconDrone(dt: number): void {
+    this.droneBattery = Math.max(0, this.droneBattery - dt * 4.0);
+    if (this.droneBattery <= 0.5) {
+      this.pushRadio('Искра', 'Оператор БПЛА', 'Батарея дрона на нуле — возврат на исходную.', 'alert');
+      this.toggleReconDrone();
+      return;
+    }
+
+    const { ew } = this.computeEwInterference(this.reconDronePos);
+    if (ew > 0.85) {
+      this.droneCriticalLossTimer += dt;
+      if (this.droneCriticalLossTimer > 1.25) {
+        this.ewSignalDisconnectedCooldown = 3.2;
+        this.pushRadio(
+          'Искра',
+          'Оператор БПЛА',
+          'ПОТЕРЯ ВИДЕОКАНАЛА БПЛА! Дрон подавлен станцией РЭБ!',
+          'alert'
+        );
+        this.cameraMode = 'fps';
+        this.reconDroneModel.root.visible = false;
+        this.fpRig.root.visible = true;
+        return;
+      }
+    } else {
+      this.droneCriticalLossTimer = Math.max(0, this.droneCriticalLossTimer - dt * 2);
+    }
+
+    const moveFwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const moveSide = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const moveUp = (this.keys.has('Space') ? 1 : 0) - (this.keys.has('ControlLeft') ? 1 : 0);
+
+    _forward.set(-Math.sin(this.reconDroneYaw), 0, -Math.cos(this.reconDroneYaw));
+    _right.set(Math.cos(this.reconDroneYaw), 0, -Math.sin(this.reconDroneYaw));
+
+    _v1.set(0, 0, 0).addScaledVector(_forward, moveFwd).addScaledVector(_right, moveSide);
+    if (_v1.lengthSq() > 0) _v1.normalize();
+
+    this.reconDroneVel.x = THREE.MathUtils.damp(this.reconDroneVel.x, _v1.x * 19, 6, dt);
+    this.reconDroneVel.z = THREE.MathUtils.damp(this.reconDroneVel.z, _v1.z * 19, 6, dt);
+    this.reconDroneVel.y = THREE.MathUtils.damp(this.reconDroneVel.y, moveUp * 11, 6, dt);
+
+    this.reconDronePos.addScaledVector(this.reconDroneVel, dt);
+    this.reconDronePos.x = THREE.MathUtils.clamp(this.reconDronePos.x, PLAYABLE_BOUNDS.minX, PLAYABLE_BOUNDS.maxX);
+    this.reconDronePos.z = THREE.MathUtils.clamp(this.reconDronePos.z, PLAYABLE_BOUNDS.minZ, PLAYABLE_BOUNDS.maxZ);
+
+    const floorY = groundHeightAt(this.reconDronePos.x, this.reconDronePos.z) + 2.2;
+    this.reconDronePos.y = THREE.MathUtils.clamp(this.reconDronePos.y, floorY, floorY + 55);
+
+    this.reconDroneModel.root.position.copy(this.reconDronePos);
+    this.reconDroneModel.root.rotation.y = this.reconDroneYaw;
+    this.reconDroneModel.rotors.forEach((r) => (r.rotation.y += dt * 44));
+
+    this.camera.position.copy(this.reconDronePos);
+    this.camera.position.y -= 0.15;
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.reconDroneYaw;
+    this.camera.rotation.x = this.reconDronePitch;
+    this.camera.rotation.z = 0;
+
+    const targetFov = this.settings.fov / this.reconDroneZoom;
+    if (Math.abs(this.camera.fov - targetFov) > 0.1) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 12, dt);
+      this.camera.updateProjectionMatrix();
+    }
+
+    let newlySpotted = 0;
+    this.enemies.forEach((e) => {
+      if (!e.dead && e.pos.distanceTo(this.reconDronePos) < 88) {
+        if (e.spottedTimer <= 0) newlySpotted++;
+        e.spottedTimer = 12;
+      }
+    });
+    this.enemyDrones.forEach((ed) => {
+      if (!ed.dead && ed.pos.distanceTo(this.reconDronePos) < 95) {
+        ed.spottedTimer = 12;
+      }
+    });
+    if (newlySpotted > 0) {
+      this.pushRadio('Сокол', 'Разведчик', `Разведдрон вскрыл цели (${newlySpotted}) — метки переданы.`);
+    }
+  }
+
+  private updateFpvDrone(dt: number): void {
+    const { ew } = this.computeEwInterference(this.fpvDronePos);
+    if (ew > 0.92) {
+      this.detonateFpvDrone();
+      return;
+    }
+
+    const throttle = this.keys.has('KeyW') ? 34 : this.keys.has('KeyS') ? 15 : 24;
+    _v1.set(0, 0, -1).applyEuler(new THREE.Euler(this.fpvDronePitch, this.fpvDroneYaw, 0, 'YXZ'));
+    this.fpvDronePos.addScaledVector(_v1, throttle * dt);
+
+    this.fpvDroneModel.root.position.copy(this.fpvDronePos);
+    this.fpvDroneModel.root.rotation.set(this.fpvDronePitch, this.fpvDroneYaw, 0, 'YXZ');
+    this.fpvDroneModel.rotors.forEach((r) => (r.rotation.y += dt * 55));
+
+    this.camera.position.copy(this.fpvDronePos);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.fpvDroneYaw;
+    this.camera.rotation.x = this.fpvDronePitch;
+    this.camera.rotation.z = 0;
+
+    if (this.camera.fov !== this.settings.fov + 12) {
+      this.camera.fov = this.settings.fov + 12;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const gy = walkableHeightAt(this.fpvDronePos.x, this.fpvDronePos.z, this.fpvDronePos.y, this.collisions).y;
+    if (this.fpvDronePos.y <= gy + 0.35) {
+      this.detonateFpvDrone();
+      return;
+    }
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.dead && e.pos.distanceTo(this.fpvDronePos) < 1.9) {
+        this.detonateFpvDrone();
+        return;
+      }
+    }
+  }
+
+  private steerViaNavPath(
+    actorPos: THREE.Vector3,
+    actorVel: THREE.Vector3,
+    destX: number,
+    destZ: number,
+    path: NavPoint[],
+    pathIndex: number,
+    repathTimer: number,
+    maxSpeed: number,
+    dt: number,
+    actorIndex: number,
+    avoidActors: THREE.Vector3[]
+  ): { path: NavPoint[]; pathIndex: number; repathTimer: number; stepX: number; stepZ: number } {
+    let nextTimer = repathTimer - dt;
+    let nextPath = path;
+    let nextIdx = pathIndex;
+
+    const directDist = Math.hypot(destX - actorPos.x, destZ - actorPos.z);
+    if (nextTimer <= 0 || nextPath.length === 0) {
+      nextTimer = 0.55 + Math.random() * 0.2;
+      if (directDist > 2.2) {
+        nextPath = this.navGrid.findPath(actorPos.x, actorPos.z, destX, destZ);
+        nextIdx = 0;
+      } else {
+        nextPath = [{ x: destX, z: destZ }];
+        nextIdx = 0;
+      }
+    }
+
+    let wpX = destX;
+    let wpZ = destZ;
+    if (nextPath.length > 0) {
+      while (nextIdx < nextPath.length - 1) {
+        const w = nextPath[nextIdx];
+        if (Math.hypot(w.x - actorPos.x, w.z - actorPos.z) < 1.6) {
+          nextIdx++;
+        } else {
+          break;
+        }
+      }
+      const curWp = nextPath[Math.min(nextIdx, nextPath.length - 1)];
+      wpX = curWp.x;
+      wpZ = curWp.z;
+    }
+
+    const dx = wpX - actorPos.x;
+    const dz = wpZ - actorPos.z;
+    const dist = Math.hypot(dx, dz);
+
+    let desiredVx = 0;
+    let desiredVz = 0;
+    if (dist > 0.75) {
+      const spd = Math.min(maxSpeed, Math.max(1.8, directDist * 1.9));
+      desiredVx = (dx / dist) * spd;
+      desiredVz = (dz / dist) * spd;
+    }
+
+    // Local separation steering so squadmates / enemies never stack or block each other
+    for (let a = 0; a < avoidActors.length; a++) {
+      if (a === actorIndex) continue;
+      const other = avoidActors[a];
+      const sx = actorPos.x - other.x;
+      const sz = actorPos.z - other.z;
+      const sdSq = sx * sx + sz * sz;
+      if (sdSq < 2.25 && sdSq > 0.001) {
+        const sd = Math.sqrt(sdSq);
+        const push = (1.5 - sd) * 2.6;
+        desiredVx += (sx / sd) * push;
+        desiredVz += (sz / sd) * push;
+      }
+    }
+
+    actorVel.x = THREE.MathUtils.damp(actorVel.x, desiredVx, 8, dt);
+    actorVel.z = THREE.MathUtils.damp(actorVel.z, desiredVz, 8, dt);
+    actorPos.x += actorVel.x * dt;
+    actorPos.z += actorVel.z * dt;
+    resolveCharacterCollisions(actorPos, 0.45, this.collisions);
+
+    return {
+      path: nextPath,
+      pathIndex: nextIdx,
+      repathTimer: nextTimer,
+      stepX: dx,
+      stepZ: dz,
+    };
+  }
+
+  private updateSquadAI(dt: number): void {
+    const liveEnemies = this.enemies.filter((e) => !e.dead);
+    const downedAlly = this.squad.find((s) => s.state === 'DOWNED');
+    const allyPositions = this.squad.map((s) => s.pos);
+
+    const curZone = getZoneNameAt(this.playerPos.x, this.playerPos.z, this.mission.mapId);
+    if (curZone !== this.lastZoneReported) {
+      this.lastZoneReported = curZone;
+      if (liveEnemies.length === 0 && Math.random() < 0.75) {
+        this.pushRadio('Ворон', 'Командир', `Входим в сектор «${curZone}». Держать строй.`);
+      }
+    }
+
+    this.squad.forEach((ally, idx) => {
+      if (ally.muzzleTimer > 0) {
+        ally.muzzleTimer -= dt;
+        if (ally.muzzleTimer <= 0) ally.rig.muzzleFlash.visible = false;
+      }
+
+      if (ally.state === 'DOWNED') {
+        ally.downedTimer -= dt;
+        ally.rig.muzzleFlash.visible = false;
+        animateSoldierRig(ally.rig, 'downed', this.elapsed, 0, dt, 0);
+        if (ally.downedTimer <= 0) {
+          ally.state = 'FOLLOW';
+          ally.hp = 85;
+          this.pushRadio(ally.callsign, ally.role, 'Вернулся в строй, продолжаю бой!');
+        }
+        return;
+      }
+
+      if (ally.fireCooldown > 0) ally.fireCooldown -= dt;
+
+      // Medic runs via A* pathfinding to revive downed ally, or heals wounded player
+      if (ally.classId === 'medic' && downedAlly && downedAlly.id !== ally.id) {
+        ally.state = 'REVIVING';
+        const d = Math.hypot(downedAlly.pos.x - ally.pos.x, downedAlly.pos.z - ally.pos.z);
+        if (d > 2.2) {
+          const navRes = this.steerViaNavPath(
+            ally.pos,
+            ally.vel,
+            downedAlly.pos.x,
+            downedAlly.pos.z,
+            ally.path,
+            ally.pathIndex,
+            ally.repathTimer,
+            6.2 + ally.speedBonus * 0.6,
+            dt,
+            idx,
+            allyPositions
+          );
+          ally.path = navRes.path;
+          ally.pathIndex = navRes.pathIndex;
+          ally.repathTimer = navRes.repathTimer;
+          ally.pos.y = walkableHeightAt(ally.pos.x, ally.pos.z, ally.pos.y, this.collisions).y;
+          ally.rig.root.position.copy(ally.pos);
+          ally.yaw = lerpAngle(ally.yaw, Math.atan2(ally.vel.x, ally.vel.z), 10, dt);
+          ally.rig.root.rotation.y = ally.yaw;
+          ally.phase += dt * 11;
+          animateSoldierRig(ally.rig, 'run', ally.phase, 0, dt, 0);
+          return;
+        } else {
+          downedAlly.downedTimer = Math.max(0, downedAlly.downedTimer - dt * 2.6);
+          animateSoldierRig(ally.rig, 'crouch', 0, 0, dt, 0);
+          return;
+        }
+      }
+      if (
+        ally.classId === 'medic' &&
+        this.dokHealCooldown <= 0 &&
+        this.hp < 50 &&
+        ally.pos.distanceTo(this.playerPos) < 6.0
+      ) {
+        this.hp = Math.min(this.maxHp, this.hp + 32);
+        this.dokHealCooldown = 17;
+        this.audio.playPickup();
+        this.pushRadio(ally.callsign, ally.role, 'Подлатал тебя, командир! Держим строй.');
+      }
+
+      let nearestEnemy: EnemyActor | null = null;
+      let nearestDist = 66;
+      for (let i = 0; i < liveEnemies.length; i++) {
+        const d = liveEnemies[i].pos.distanceTo(ally.pos);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestEnemy = liveEnemies[i];
+        }
+      }
+
+      let nearestDrone: EnemyDroneActor | null = null;
+      if (!nearestEnemy) {
+        let bestDroneDist = 60;
+        for (let i = 0; i < this.enemyDrones.length; i++) {
+          const ed = this.enemyDrones[i];
+          if (ed.dead) continue;
+          const d = ed.pos.distanceTo(ally.pos);
+          if (d < bestDroneDist) {
+            bestDroneDist = d;
+            nearestDrone = ed;
+          }
+        }
+      }
+
+      if (nearestEnemy && this.squadCalloutCooldown <= 0 && Math.random() < 0.015) {
+        this.squadCalloutCooldown = 16;
+        nearestEnemy.spottedTimer = Math.max(nearestEnemy.spottedTimer, 8);
+        const deg =
+          ((Math.round(
+            (Math.atan2(nearestEnemy.pos.x - this.playerPos.x, -(nearestEnemy.pos.z - this.playerPos.z)) * 180) /
+              Math.PI
+          ) %
+            360) +
+            360) %
+          360;
+        const dirs = ['север', 'северо-восток', 'восток', 'юго-восток', 'юг', 'юго-запад', 'запад', 'северо-запад'];
+        const dirWord = dirs[Math.round(deg / 45) % 8];
+        this.pushRadio(
+          ally.callsign,
+          ally.role,
+          `Контакт! Противник на ${dirWord} (${Math.round(nearestDist)} м)!`
+        );
+      }
+
+      let destX = ally.pos.x;
+      let destZ = ally.pos.z;
+      let maxSpeed = 5.0 + ally.speedBonus * 0.7;
+
+      if (this.squadCommand === 'hold') {
+        destX = ally.pos.x;
+        destZ = ally.pos.z;
+      } else if (this.squadCommand === 'move_to_point' && this.squadWaypoint) {
+        const ang = (idx / this.squad.length) * Math.PI * 2;
+        destX = this.squadWaypoint.x + Math.cos(ang) * 3.4;
+        destZ = this.squadWaypoint.z + Math.sin(ang) * 3.4;
+        maxSpeed = 5.8 + ally.speedBonus * 0.7;
+      } else if (this.squadCommand === 'regroup') {
+        const ang = (idx / this.squad.length) * Math.PI * 2;
+        destX = this.playerPos.x + Math.cos(ang) * 2.8;
+        destZ = this.playerPos.z + Math.sin(ang) * 2.8;
+        maxSpeed = 6.4 + ally.speedBonus * 0.7;
+      } else {
+        const cos = Math.cos(this.playerYaw);
+        const sin = Math.sin(this.playerYaw);
+        const ox = ally.formationOffset.x * cos - ally.formationOffset.y * sin;
+        const oz = ally.formationOffset.x * sin + ally.formationOffset.y * cos;
+        const scoutLead = (ally.behavior === 'recon' || ally.classId === 'scout') && !nearestEnemy ? 7.5 : 0;
+        const roamX = !nearestEnemy ? Math.sin(this.elapsed * 0.28 + idx * 1.9) * 1.4 : 0;
+        const roamZ = !nearestEnemy ? Math.cos(this.elapsed * 0.24 + idx * 2.3) * 1.4 : 0;
+        destX = this.playerPos.x + ox - Math.sin(this.playerYaw) * scoutLead + roamX;
+        destZ = this.playerPos.z + oz - Math.cos(this.playerYaw) * scoutLead + roamZ;
+        maxSpeed = (this.squadCommand === 'return_to_player' ? 6.8 : 5.6) + ally.speedBonus * 0.7;
+      }
+
+      // Tactical combat cover selection away from threat vector
+      if (
+        (nearestEnemy || nearestDrone) &&
+        this.squadCommand !== 'return_to_player' &&
+        this.squadCommand !== 'regroup'
+      ) {
+        ally.state = 'COMBAT';
+        const threatPos = nearestEnemy ? nearestEnemy.pos : nearestDrone!.pos;
+        if (
+          !ally.targetCover ||
+          Math.hypot(ally.pos.x - ally.targetCover.x, ally.pos.z - ally.targetCover.z) > 15
+        ) {
+          ally.targetCover = findTacticalCoverPoint(
+            ally.pos,
+            threatPos,
+            this.collisions.covers,
+            this.navGrid,
+            20,
+            idx - 2
+          );
+        }
+        const coverHpThreshold =
+          ally.behavior === 'defensive' ? 120 : ally.behavior === 'aggressive' ? 55 : 85;
+        if (ally.targetCover && (this.squadCommand === 'hold' || ally.hp < coverHpThreshold)) {
+          destX = ally.targetCover.x;
+          destZ = ally.targetCover.z;
+          ally.state = 'COVER';
+        } else if (ally.behavior === 'aggressive' && nearestEnemy && nearestDist > 16) {
+          destX = THREE.MathUtils.lerp(ally.pos.x, nearestEnemy.pos.x, 0.35);
+          destZ = THREE.MathUtils.lerp(ally.pos.z, nearestEnemy.pos.z, 0.35);
+        }
+      } else {
+        ally.targetCover = null;
+        ally.state =
+          this.squadCommand === 'hold'
+            ? 'HOLD'
+            : this.squadCommand === 'move_to_point'
+            ? 'MOVE'
+            : 'FOLLOW';
+      }
+
+      const distToDest = Math.hypot(destX - ally.pos.x, destZ - ally.pos.z);
+      if (distToDest > 1.35) {
+        const navRes = this.steerViaNavPath(
+          ally.pos,
+          ally.vel,
+          destX,
+          destZ,
+          ally.path,
+          ally.pathIndex,
+          ally.repathTimer,
+          maxSpeed,
+          dt,
+          idx,
+          allyPositions
+        );
+        ally.path = navRes.path;
+        ally.pathIndex = navRes.pathIndex;
+        ally.repathTimer = navRes.repathTimer;
+      } else {
+        ally.vel.x = THREE.MathUtils.damp(ally.vel.x, 0, 10, dt);
+        ally.vel.z = THREE.MathUtils.damp(ally.vel.z, 0, 10, dt);
+      }
+
+      ally.pos.y = walkableHeightAt(ally.pos.x, ally.pos.z, ally.pos.y, this.collisions).y;
+      ally.rig.root.position.copy(ally.pos);
+
+      let aimPitch = 0;
+      let targetYaw = ally.yaw;
+      if (nearestEnemy) {
+        targetYaw = Math.atan2(nearestEnemy.pos.x - ally.pos.x, nearestEnemy.pos.z - ally.pos.z);
+        ally.scanYaw = 0;
+        if (ally.fireCooldown <= 0 && nearestDist < (ally.classId === 'sniper' ? 76 : 58)) {
+          ally.fireCooldown =
+            ally.classId === 'heavy' || ally.classId === 'assault'
+              ? 0.26 + Math.random() * 0.24
+              : ally.classId === 'sniper'
+              ? 0.72 + Math.random() * 0.35
+              : 0.44 + Math.random() * 0.4;
+          _v1.copy(ally.pos).add(new THREE.Vector3(0, 1.35, 0));
+          _v2.copy(nearestEnemy.pos).add(new THREE.Vector3(0, 1.15, 0)).sub(_v1);
+          const rayLen = _v2.length();
+          _v2.normalize();
+
+          _raycaster.set(_v1, _v2);
+          _raycaster.far = rayLen;
+          const occTargets: THREE.Object3D[] = this.terrainMesh
+            ? [this.terrainMesh, ...this.collisions.occluders]
+            : [...this.collisions.occluders];
+          const occ = _raycaster.intersectObjects(occTargets, false);
+          if (occ.length === 0) {
+            _v2.x += (Math.random() - 0.5) * 0.065;
+            _v2.y += (Math.random() - 0.5) * 0.04;
+            _v2.z += (Math.random() - 0.5) * 0.065;
+            _v2.normalize();
+
+            const dmg =
+              ally.classId === 'sniper'
+                ? 34
+                : ally.classId === 'heavy'
+                ? 22
+                : 18;
+            this.spawnTracer(_v1, _v2, 120, true, dmg);
+            ally.rig.muzzleFlash.visible = true;
+            ally.muzzleTimer = 0.05;
+            this.audio.playGunshot(false, _v1, 1.05);
+            const hitChance =
+              (ally.classId === 'sniper' ? 0.56 : 0.42) + ally.accuracyBonus;
+            if (Math.random() < hitChance) {
+              this.damageEnemy(nearestEnemy, dmg, false, _v2.clone(), false);
+            }
+          }
+        }
+      } else if (nearestDrone) {
+        const ddx = nearestDrone.pos.x - ally.pos.x;
+        const ddz = nearestDrone.pos.z - ally.pos.z;
+        targetYaw = Math.atan2(ddx, ddz);
+        aimPitch = -0.55;
+        ally.scanYaw = 0;
+        if (ally.fireCooldown <= 0) {
+          ally.fireCooldown = 0.52 + Math.random() * 0.35;
+          _v1.copy(ally.pos).add(new THREE.Vector3(0, 1.45, 0));
+          _v2.copy(nearestDrone.pos).sub(_v1).normalize();
+          this.spawnTracer(_v1, _v2, 125, true, 15);
+          ally.rig.muzzleFlash.visible = true;
+          ally.muzzleTimer = 0.05;
+          this.audio.playGunshot(false, _v1, 1.1);
+          if (Math.random() < 0.3) {
+            nearestDrone.hp -= 16;
+            if (nearestDrone.hp <= 0) {
+              nearestDrone.dead = true;
+              this.triggerExplosion(nearestDrone.pos.clone(), 4.2, 30, false);
+              this.scene.remove(nearestDrone.model.root);
+              this.dronesDestroyed++;
+              this.pushRadio(ally.callsign, ally.role, 'Вражеский БПЛА сбит огнём отряда!');
+            }
+          }
+        }
+      } else if (Math.hypot(ally.vel.x, ally.vel.z) > 0.7) {
+        targetYaw = Math.atan2(ally.vel.x, ally.vel.z);
+        ally.scanYaw = Math.sin(this.elapsed * 0.9 + ally.phase) * 0.32;
+      } else {
+        // Stationary perimeter scan look-around
+        ally.scanYaw = Math.sin(this.elapsed * 0.75 + ally.phase) * 0.58;
+      }
+
+      ally.yaw = lerpAngle(ally.yaw, targetYaw, 10, dt);
+      ally.rig.root.rotation.y = ally.yaw;
+      const moveSpeed = Math.hypot(ally.vel.x, ally.vel.z);
+      ally.phase += dt * (moveSpeed > 4.6 ? 11 : 7);
+      const animMode =
+        moveSpeed > 4.6
+          ? 'run'
+          : moveSpeed > 0.55
+          ? 'walk'
+          : ally.state === 'COMBAT' || ally.state === 'COVER'
+          ? 'crouch'
+          : 'idle';
+      animateSoldierRig(ally.rig, animMode, ally.phase, aimPitch, dt, ally.scanYaw);
+    });
+  }
+
+  private updateEnemyAI(dt: number): void {
+    const diffFireScale =
+      this.settings.difficulty === 'recruit' ? 1.45 : this.settings.difficulty === 'veteran' ? 0.72 : 1.0;
+    const diffDmgScale =
+      this.settings.difficulty === 'recruit' ? 0.65 : this.settings.difficulty === 'veteran' ? 1.3 : 1.0;
+
+    const enemyPositions = this.enemies.map((e) => e.pos);
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const en = this.enemies[i];
+      if (en.muzzleTimer > 0) {
+        en.muzzleTimer -= dt;
+        if (en.muzzleTimer <= 0) en.rig.muzzleFlash.visible = false;
+      }
+      if (en.flinchTimer > 0) en.flinchTimer -= dt;
+
+      if (en.dead) {
+        en.deathTimer += dt;
+        if (en.ragdoll && en.ragdoll.active) {
+          stepSoldierRagdoll(en.ragdoll, dt, this.collisions);
+          syncRagdollToRig(en.ragdoll, en.rig);
+        } else if (!en.ragdoll) {
+          animateSoldierRig(en.rig, 'downed', 0, 0, dt, 0);
+        }
+        if (en.deathTimer > 9) {
+          this.scene.remove(en.rig.root);
+          this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (en.spottedTimer > 0) en.spottedTimer = Math.max(0, en.spottedTimer - dt);
+      if (en.fireCooldown > 0) en.fireCooldown -= dt;
+
+      const charStealth = this.activeLoadout.character
+        ? computeCharacterStats(this.activeLoadout.character).stealthPct / 100
+        : UNIFORMS[this.activeLoadout.uniform].stealthBonus;
+      const stealthFactor = 1 - Math.max(UNIFORMS[this.activeLoadout.uniform].stealthBonus, charStealth);
+      const detectRange =
+        (this.stance === 'prone' ? 28 : 54) *
+        stealthFactor *
+        (this.activeTimeOfDay === 'night' ? 0.84 : 1.0);
+      const distToPlayer = en.pos.distanceTo(this.playerPos);
+      if (distToPlayer < detectRange) {
+        _v1.copy(en.pos).add(new THREE.Vector3(0, 1.45, 0));
+        _v2.copy(this.playerPos).add(new THREE.Vector3(0, this.eyeHeight * 0.85, 0)).sub(_v1);
+        const l = _v2.length();
+        _v2.normalize();
+        _raycaster.set(_v1, _v2);
+        _raycaster.far = l;
+        const occTargets: THREE.Object3D[] = this.terrainMesh
+          ? [this.terrainMesh, ...this.collisions.occluders]
+          : [...this.collisions.occluders];
+        const occ = _raycaster.intersectObjects(occTargets, false);
+        if (occ.length === 0) {
+          en.alerted = true;
+          en.alertTimer = 15;
+        }
+      }
+
+      const droneSpottedPlayer = this.enemyDrones.some(
+        (ed) => !ed.dead && !ed.isFpv && ed.pos.distanceTo(this.playerPos) < 44
+      );
+      if (droneSpottedPlayer && distToPlayer < 72) {
+        en.alerted = true;
+        en.alertTimer = 10;
+      }
+
+      if (en.alertTimer > 0) {
+        en.alertTimer -= dt;
+        if (en.alertTimer <= 0) en.alerted = false;
+      }
+
+      let targetPos = this.playerPos;
+      let targetIsPlayer = true;
+      let targetSquad: SquadActor | null = null;
+      let bestDist = distToPlayer;
+
+      this.squad.forEach((al) => {
+        if (al.state === 'DOWNED') return;
+        const d = al.pos.distanceTo(en.pos);
+        if (d < bestDist * 0.88) {
+          bestDist = d;
+          targetPos = al.pos;
+          targetIsPlayer = false;
+          targetSquad = al;
+        }
+      });
+
+      let targetYaw = en.yaw;
+      let isCrouchingBehindCover = false;
+      let desiredDestX = en.pos.x;
+      let desiredDestZ = en.pos.z;
+      let maxSpeed = 3.2;
+      let wantsMove = false;
+
+      // Grenade evasion
+      let evadingGrenade = false;
+      for (let g = 0; g < this.grenades.length; g++) {
+        const gd = en.pos.distanceTo(this.grenades[g].pos);
+        if (gd < 9.5) {
+          const ax = en.pos.x - this.grenades[g].pos.x;
+          const az = en.pos.z - this.grenades[g].pos.z;
+          const alen = Math.max(0.1, Math.hypot(ax, az));
+          desiredDestX = en.pos.x + (ax / alen) * 9;
+          desiredDestZ = en.pos.z + (az / alen) * 9;
+          maxSpeed = 5.6;
+          wantsMove = true;
+          targetYaw = Math.atan2(ax, az);
+          en.alerted = true;
+          en.alertTimer = 15;
+          evadingGrenade = true;
+          break;
+        }
+      }
+
+      if (!evadingGrenade && !en.alerted) {
+        if (this.gameMode === 'defense') {
+          desiredDestX = 0;
+          desiredDestZ = 8;
+          maxSpeed = 2.8;
+          wantsMove = true;
+          targetYaw = Math.atan2(desiredDestX - en.pos.x, desiredDestZ - en.pos.z);
+        } else {
+          const pdx = en.patrolTarget.x - en.pos.x;
+          const pdz = en.patrolTarget.z - en.pos.z;
+          const pdist = Math.hypot(pdx, pdz);
+          if (pdist < 2.0) {
+            en.patrolTarget.set(
+              THREE.MathUtils.clamp(en.patrolAnchor.x + (Math.random() - 0.5) * 24, PLAYABLE_BOUNDS.minX + 8, PLAYABLE_BOUNDS.maxX - 8),
+              0,
+              THREE.MathUtils.clamp(en.patrolAnchor.z + (Math.random() - 0.5) * 24, PLAYABLE_BOUNDS.minZ + 8, PLAYABLE_BOUNDS.maxZ - 8)
+            );
+          } else {
+            desiredDestX = en.patrolTarget.x;
+            desiredDestZ = en.patrolTarget.z;
+            maxSpeed = 2.2;
+            wantsMove = true;
+            targetYaw = Math.atan2(pdx, pdz);
+          }
+        }
+        en.scanYaw = Math.sin(this.elapsed * 0.7 + en.phase) * 0.52;
+      } else if (!evadingGrenade) {
+        const tdx = targetPos.x - en.pos.x;
+        const tdz = targetPos.z - en.pos.z;
+        const tdist = Math.max(0.1, Math.hypot(tdx, tdz));
+        targetYaw = Math.atan2(tdx, tdz);
+        en.scanYaw = 0;
+
+        if (!en.coverSpot && en.hp < en.maxHp * 0.88) {
+          en.coverSpot = findTacticalCoverPoint(
+            en.pos,
+            targetPos,
+            this.collisions.covers,
+            this.navGrid,
+            20,
+            (i % 3) - 1
+          );
+        }
+
+        if (en.coverSpot) {
+          const cd = Math.hypot(en.coverSpot.x - en.pos.x, en.coverSpot.z - en.pos.z);
+          if (cd > 1.4) {
+            desiredDestX = en.coverSpot.x;
+            desiredDestZ = en.coverSpot.z;
+            maxSpeed = 4.4;
+            wantsMove = true;
+          } else {
+            en.coverTimer += dt;
+            isCrouchingBehindCover = en.coverTimer % 3.2 < 1.3;
+          }
+        } else {
+          const preferredRange =
+            en.archetype === 'marksman' ? 42 : en.archetype === 'assault' ? 18 : 26;
+          if (tdist > preferredRange + 4) {
+            const fwdX = tdx / tdist;
+            const fwdZ = tdz / tdist;
+            const flankSide = en.archetype === 'assault' ? Math.sin(this.elapsed * 0.5 + i) * 5.5 : 0;
+            desiredDestX = en.pos.x + fwdX * 8 - fwdZ * flankSide;
+            desiredDestZ = en.pos.z + fwdZ * 8 + fwdX * flankSide;
+            maxSpeed = en.archetype === 'assault' ? 4.5 : 3.3;
+            wantsMove = true;
+          } else if (tdist < preferredRange - 8 || (en.archetype === 'marksman' && tdist < 16)) {
+            desiredDestX = en.pos.x - (tdx / tdist) * 8;
+            desiredDestZ = en.pos.z - (tdz / tdist) * 8;
+            maxSpeed = 3.2;
+            wantsMove = true;
+          }
+        }
+
+        if (!isCrouchingBehindCover && en.fireCooldown <= 0 && tdist < 68) {
+          if (en.burstLeft <= 0) {
+            en.burstLeft = en.archetype === 'marksman' ? 1 : 3;
+          }
+          en.burstLeft--;
+          en.fireCooldown =
+            en.burstLeft > 0
+              ? 0.14
+              : (en.archetype === 'marksman' ? 1.85 : 1.05 + Math.random() * 0.7) * diffFireScale;
+
+          _v1.copy(en.pos).add(new THREE.Vector3(0, 1.38, 0));
+          _v2
+            .copy(targetPos)
+            .add(new THREE.Vector3(0, targetIsPlayer ? this.eyeHeight * 0.8 : 1.2, 0));
+          _v3.copy(_v2).sub(_v1);
+          const rayLen = _v3.length();
+          _v3.normalize();
+
+          _raycaster.set(_v1, _v3);
+          _raycaster.far = rayLen;
+          const occTargets: THREE.Object3D[] = this.terrainMesh
+            ? [this.terrainMesh, ...this.collisions.occluders]
+            : [...this.collisions.occluders];
+          const occHit = _raycaster.intersectObjects(occTargets, false);
+          if (occHit.length === 0) {
+            const spread = en.archetype === 'marksman' ? 0.04 : 0.095;
+            _v3.x += (Math.random() - 0.5) * spread;
+            _v3.y += (Math.random() - 0.5) * spread * 0.6;
+            _v3.z += (Math.random() - 0.5) * spread;
+            _v3.normalize();
+
+            this.spawnTracer(_v1, _v3, 110, false, 11 * diffDmgScale);
+            en.rig.muzzleFlash.visible = true;
+            en.muzzleTimer = 0.05;
+            this.audio.playGunshot(false, _v1, 0.88);
+
+            const stanceCoverFactor =
+              targetIsPlayer && this.stance === 'prone'
+                ? 0.42
+                : targetIsPlayer && this.stance === 'crouch'
+                ? 0.68
+                : 1.0;
+            const hitProb = Math.max(0.08, (0.4 - tdist * 0.0045) * stanceCoverFactor);
+            if (Math.random() < hitProb) {
+              if (targetIsPlayer) {
+                this.applyPlayerDamage(
+                  (en.archetype === 'marksman' ? 16 : 9) * diffDmgScale,
+                  en.pos
+                );
+              } else if (targetSquad) {
+                (targetSquad as SquadActor).hp -= 12 * diffDmgScale;
+                if ((targetSquad as SquadActor).hp <= 0) {
+                  (targetSquad as SquadActor).hp = 0;
+                  (targetSquad as SquadActor).state = 'DOWNED';
+                  (targetSquad as SquadActor).downedTimer = 14;
+                  this.pushRadio(
+                    (targetSquad as SquadActor).callsign,
+                    (targetSquad as SquadActor).role,
+                    'Я ранен! Вышел из строя, нужно прикрытие!',
+                    'alert'
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (wantsMove) {
+        const navRes = this.steerViaNavPath(
+          en.pos,
+          en.vel,
+          desiredDestX,
+          desiredDestZ,
+          en.path,
+          en.pathIndex,
+          en.repathTimer,
+          maxSpeed,
+          dt,
+          i,
+          enemyPositions
+        );
+        en.path = navRes.path;
+        en.pathIndex = navRes.pathIndex;
+        en.repathTimer = navRes.repathTimer;
+      } else {
+        en.vel.x = THREE.MathUtils.damp(en.vel.x, 0, 10, dt);
+        en.vel.z = THREE.MathUtils.damp(en.vel.z, 0, 10, dt);
+      }
+
+      en.pos.y = walkableHeightAt(en.pos.x, en.pos.z, en.pos.y, this.collisions).y;
+      en.rig.root.position.copy(en.pos);
+      en.yaw = lerpAngle(en.yaw, targetYaw, 9, dt);
+      en.rig.root.rotation.y = en.yaw;
+
+      const spd = Math.hypot(en.vel.x, en.vel.z);
+      en.phase += dt * (spd > 3.5 ? 10 : 6.5);
+      animateSoldierRig(
+        en.rig,
+        spd > 3.6
+          ? 'run'
+          : spd > 0.4
+          ? 'walk'
+          : isCrouchingBehindCover || en.flinchTimer > 0
+          ? 'crouch'
+          : 'idle',
+        en.phase,
+        en.flinchTimer > 0 ? -0.35 : 0,
+        dt,
+        en.scanYaw
+      );
+    }
+  }
+
+  private updateEnemyDrones(dt: number): void {
+    for (let i = this.enemyDrones.length - 1; i >= 0; i--) {
+      const ed = this.enemyDrones[i];
+      if (ed.dead) continue;
+      if (ed.spottedTimer > 0) ed.spottedTimer = Math.max(0, ed.spottedTimer - dt);
+
+      ed.model.rotors.forEach((r) => (r.rotation.y += dt * 45));
+
+      if (!ed.isFpv) {
+        ed.orbitAngle += dt * 0.45;
+        const tx = ed.orbitCenter.x + Math.cos(ed.orbitAngle) * 24;
+        const tz = ed.orbitCenter.z + Math.sin(ed.orbitAngle) * 24;
+        const ty = groundHeightAt(tx, tz) + 19;
+        ed.pos.set(tx, ty, tz);
+        ed.model.root.position.copy(ed.pos);
+        ed.model.root.rotation.y = -ed.orbitAngle;
+      } else {
+        _v1.copy(this.playerPos).add(new THREE.Vector3(0, 1.2, 0)).sub(ed.pos);
+        const dist = _v1.length();
+        if (dist < 2.2) {
+          ed.dead = true;
+          this.scene.remove(ed.model.root);
+          this.triggerExplosion(ed.pos.clone(), 8.5, 42, false);
+          this.pushRadio('Сокол', 'Разведчик', 'Удар вражеского FPV-дрона рядом!', 'alert');
+          continue;
+        }
+        _v1.normalize();
+        const speed = dist < 24 ? 15.5 : 10.5;
+        ed.pos.addScaledVector(_v1, speed * dt);
+        const minGy = groundHeightAt(ed.pos.x, ed.pos.z) + 0.8;
+        if (ed.pos.y < minGy) ed.pos.y = minGy;
+        ed.model.root.position.copy(ed.pos);
+        ed.model.root.lookAt(this.playerPos.x, this.playerPos.y + 1.2, this.playerPos.z);
+      }
+    }
+  }
+
+  private findNearestEnemyDrone(): { pos: THREE.Vector3; isFpv: boolean; distance: number } | null {
+    let best: { pos: THREE.Vector3; isFpv: boolean; distance: number } | null = null;
+    for (let i = 0; i < this.enemyDrones.length; i++) {
+      const ed = this.enemyDrones[i];
+      if (ed.dead) continue;
+      const d = ed.pos.distanceTo(this.playerPos);
+      if (!best || d < best.distance) {
+        best = { pos: ed.pos, isFpv: ed.isFpv, distance: d };
+      }
+    }
+    return best;
+  }
+
+  private updateTracers(dt: number): void {
+    for (let i = this.tracers.length - 1; i >= 0; i--) {
+      const tr = this.tracers[i];
+      tr.life -= dt;
+      tr.pos.addScaledVector(tr.vel, dt);
+      tr.mesh.position.copy(tr.pos);
+      const gy = walkableHeightAt(tr.pos.x, tr.pos.z, tr.pos.y + 0.4, this.collisions).y;
+      if (tr.life <= 0 || tr.pos.y <= gy) {
+        if (tr.pos.y <= gy && this.smokes.length < 130) {
+          const sp = new THREE.Sprite(
+            new THREE.SpriteMaterial({
+              map: this.textures.smoke,
+              color: 0x9b927d,
+              transparent: true,
+              opacity: 0.45,
+              depthWrite: false,
+            })
+          );
+          sp.position.set(tr.pos.x, gy + 0.15, tr.pos.z);
+          sp.scale.setScalar(0.35);
+          this.scene.add(sp);
+          this.smokes.push({
+            sprite: sp,
+            vel: new THREE.Vector3(0, 0.9, 0),
+            life: 0,
+            maxLife: 0.4,
+            startScale: 0.35,
+            endScale: 0.95,
+          });
+        }
+        this.scene.remove(tr.mesh);
+        this.tracers.splice(i, 1);
+      }
+    }
+  }
+
+  private updateCasings(dt: number): void {
+    for (let i = this.casings.length - 1; i >= 0; i--) {
+      const c = this.casings[i];
+      c.life -= dt;
+      c.vel.y -= 9.8 * dt;
+      c.mesh.position.addScaledVector(c.vel, dt);
+      c.mesh.rotation.x += c.rotVel.x * dt;
+      c.mesh.rotation.y += c.rotVel.y * dt;
+      const gy = walkableHeightAt(c.mesh.position.x, c.mesh.position.z, c.mesh.position.y + 0.3, this.collisions).y;
+      if (c.mesh.position.y < gy + 0.02) {
+        c.mesh.position.y = gy + 0.02;
+        c.vel.multiplyScalar(0.25);
+        c.vel.y = Math.abs(c.vel.y) * 0.4;
+      }
+      if (c.life <= 0) {
+        this.scene.remove(c.mesh);
+        this.casings.splice(i, 1);
+      }
+    }
+  }
+
+  private updateGrenades(dt: number): void {
+    for (let i = this.grenades.length - 1; i >= 0; i--) {
+      const g = this.grenades[i];
+      g.fuse -= dt;
+      g.vel.y -= 15.5 * dt;
+      g.pos.addScaledVector(g.vel, dt);
+      resolveSphereWorld(g.pos, g.vel, 0.08, 0.42, this.collisions);
+      g.mesh.position.copy(g.pos);
+      g.mesh.rotation.x += dt * 7;
+      if (g.fuse <= 0) {
+        this.scene.remove(g.mesh);
+        this.grenades.splice(i, 1);
+        this.triggerExplosion(g.pos, 10.5, 145, true);
+      }
+    }
+  }
+
+  private updateDebris(dt: number): void {
+    for (let i = this.debris.length - 1; i >= 0; i--) {
+      const db = this.debris[i];
+      db.life += dt;
+      if (db.life >= db.maxLife) {
+        this.scene.remove(db.mesh);
+        this.debris.splice(i, 1);
+        continue;
+      }
+      db.vel.y -= 16.5 * dt;
+      db.pos.addScaledVector(db.vel, dt);
+      const hit = resolveSphereWorld(db.pos, db.vel, db.radius, 0.34, this.collisions);
+      if (hit && db.vel.lengthSq() < 0.4) {
+        db.rotVel.multiplyScalar(0.75);
+      }
+      db.mesh.position.copy(db.pos);
+      db.mesh.rotation.x += db.rotVel.x * dt;
+      db.mesh.rotation.y += db.rotVel.y * dt;
+      db.mesh.rotation.z += db.rotVel.z * dt;
+    }
+  }
+
+  private updateSmokes(dt: number): void {
+    for (let i = this.smokes.length - 1; i >= 0; i--) {
+      const sm = this.smokes[i];
+      sm.life += dt;
+      if (sm.life >= sm.maxLife) {
+        this.scene.remove(sm.sprite);
+        sm.sprite.material.dispose();
+        this.smokes.splice(i, 1);
+        continue;
+      }
+      const t = sm.life / sm.maxLife;
+      sm.sprite.position.addScaledVector(sm.vel, dt);
+      const s = THREE.MathUtils.lerp(sm.startScale, sm.endScale, t);
+      sm.sprite.scale.setScalar(s);
+      sm.sprite.material.opacity = (1 - t) * 0.65;
+    }
+  }
+
+  private updateVfx(dt: number): void {
+    for (let i = this.explosionLights.length - 1; i >= 0; i--) {
+      const el = this.explosionLights[i];
+      el.life += dt;
+      if (el.life >= el.maxLife) {
+        this.scene.remove(el.light);
+        this.explosionLights.splice(i, 1);
+      } else {
+        const k = 1 - el.life / el.maxLife;
+        el.light.intensity = el.baseIntensity * k * k;
+      }
+    }
+
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life += dt;
+      if (sw.life >= sw.maxLife) {
+        this.scene.remove(sw.mesh);
+        sw.mesh.geometry.dispose();
+        (sw.mesh.material as THREE.Material).dispose();
+        this.shockwaves.splice(i, 1);
+      } else {
+        const t = sw.life / sw.maxLife;
+        const scale = THREE.MathUtils.lerp(0.6, sw.maxScale, Math.sqrt(t));
+        sw.mesh.scale.setScalar(scale);
+        (sw.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.72;
+      }
+    }
+
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const sp = this.sparks[i];
+      sp.life += dt;
+      if (sp.life >= sp.maxLife) {
+        this.scene.remove(sp.sprite);
+        sp.sprite.material.dispose();
+        this.sparks.splice(i, 1);
+        continue;
+      }
+      sp.vel.y -= 20 * dt;
+      sp.sprite.position.addScaledVector(sp.vel, dt);
+      const gy = walkableHeightAt(sp.sprite.position.x, sp.sprite.position.z, sp.sprite.position.y + 0.3, this.collisions).y;
+      if (sp.sprite.position.y < gy + 0.08) {
+        sp.sprite.position.y = gy + 0.08;
+        sp.vel.y = Math.abs(sp.vel.y) * 0.42;
+        sp.vel.x *= 0.65;
+        sp.vel.z *= 0.65;
+      }
+      const k = 1 - sp.life / sp.maxLife;
+      sp.sprite.material.opacity = k;
+    }
+  }
+
+  private updateVehicle(dt: number): void {
+    const v = this.activeVehicle;
+    if (!v || v.hp <= 0) {
+      if (v) this.exitVehicle();
+      return;
+    }
+    if (v.fireCooldown > 0) v.fireCooldown -= dt;
+
+    const fwdInput =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const turnInput =
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) -
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
+
+    const prevX = v.pos.x;
+    const prevZ = v.pos.z;
+
+    if (v.spec.isAircraft) {
+      const climbInput =
+        (this.keys.has('Space') ? 1 : 0) -
+        (this.keys.has('ControlLeft') || this.keys.has('KeyC') ? 1 : 0);
+
+      const targetSpeed =
+        fwdInput > 0
+          ? v.spec.maxSpeed
+          : fwdInput < 0
+          ? -v.spec.reverseSpeed
+          : 0;
+      v.speed = THREE.MathUtils.damp(v.speed, targetSpeed, 3.2, dt);
+      v.yaw += turnInput * v.spec.turnSpeed * dt;
+      this.playerYaw += turnInput * v.spec.turnSpeed * dt;
+
+      const fx = Math.sin(v.yaw);
+      const fz = Math.cos(v.yaw);
+      v.pos.x += fx * v.speed * dt;
+      v.pos.z += fz * v.speed * dt;
+      v.pos.x = THREE.MathUtils.clamp(v.pos.x, PLAYABLE_BOUNDS.minX + 10, PLAYABLE_BOUNDS.maxX - 10);
+      v.pos.z = THREE.MathUtils.clamp(v.pos.z, PLAYABLE_BOUNDS.minZ + 10, PLAYABLE_BOUNDS.maxZ - 10);
+
+      const groundY = walkableHeightAt(v.pos.x, v.pos.z, v.pos.y + 4, this.collisions).y;
+      v.vel.y = THREE.MathUtils.damp(v.vel.y, climbInput * 12, 5, dt);
+      v.pos.y = THREE.MathUtils.clamp(v.pos.y + v.vel.y * dt, groundY + 0.15, groundY + 68);
+
+      v.pitch = THREE.MathUtils.damp(v.pitch, (v.speed / v.spec.maxSpeed) * 0.2, 5, dt);
+      v.roll = THREE.MathUtils.damp(v.roll, -turnInput * 0.22, 5, dt);
+
+      if (v.model.mainRotor) v.model.mainRotor.rotation.y += dt * 28;
+      if (v.model.tailRotor) v.model.tailRotor.rotation.x += dt * 40;
+    } else {
+      const targetSpeed =
+        fwdInput > 0
+          ? v.spec.maxSpeed
+          : fwdInput < 0
+          ? -v.spec.reverseSpeed
+          : 0;
+      const accelRate = fwdInput !== 0 ? v.spec.accel * 0.28 : 3.4;
+      v.speed = THREE.MathUtils.damp(v.speed, targetSpeed, accelRate, dt);
+
+      const speedFactor = THREE.MathUtils.clamp(Math.abs(v.speed) / 4.5, 0, 1);
+      const dirSign = v.speed >= -0.2 ? 1 : -1;
+      const deltaYaw = turnInput * v.spec.turnSpeed * speedFactor * dirSign * dt;
+      v.yaw += deltaYaw;
+      this.playerYaw += deltaYaw;
+
+      const fx = Math.sin(v.yaw);
+      const fz = Math.cos(v.yaw);
+      v.pos.x += fx * v.speed * dt;
+      v.pos.z += fz * v.speed * dt;
+
+      resolveCharacterCollisions(v.pos, v.kind === 'atv' ? 1.0 : 1.75, this.collisions);
+      v.pos.x = THREE.MathUtils.clamp(v.pos.x, PLAYABLE_BOUNDS.minX + 6, PLAYABLE_BOUNDS.maxX - 6);
+      v.pos.z = THREE.MathUtils.clamp(v.pos.z, PLAYABLE_BOUNDS.minZ + 6, PLAYABLE_BOUNDS.maxZ - 6);
+
+      const floor = walkableHeightAt(v.pos.x, v.pos.z, v.pos.y + 3, this.collisions);
+      v.pos.y = THREE.MathUtils.damp(v.pos.y, floor.y, 16, dt);
+
+      const aheadY = walkableHeightAt(v.pos.x + fx * 1.5, v.pos.z + fz * 1.5, v.pos.y + 3, this.collisions).y;
+      const behindY = walkableHeightAt(v.pos.x - fx * 1.5, v.pos.z - fz * 1.5, v.pos.y + 3, this.collisions).y;
+      v.pitch = THREE.MathUtils.damp(v.pitch, Math.atan2(behindY - aheadY, 3.0), 8, dt);
+      v.roll = THREE.MathUtils.damp(v.roll, -turnInput * speedFactor * 0.08, 8, dt);
+
+      // Spin wheels & steer front wheels
+      const wheelRot = (v.speed * dt) / (v.kind === 'apc' ? 0.54 : v.kind === 'atv' ? 0.34 : 0.45);
+      v.model.wheels.forEach((w) => {
+        w.rotation.x += wheelRot;
+      });
+      v.steerAngle = THREE.MathUtils.damp(v.steerAngle, turnInput * 0.42, 10, dt);
+      v.model.frontWheels.forEach((fw) => {
+        fw.rotation.y = v.steerAngle;
+      });
+
+      // Aim APC turret toward player look direction
+      if (v.model.turretPivot) {
+        const desiredTurretLocalYaw = this.playerYaw + Math.PI - v.yaw;
+        v.turretYaw = lerpAngle(v.turretYaw, desiredTurretLocalYaw, 10, dt);
+        v.model.turretPivot.rotation.y = v.turretYaw;
+      }
+
+      // Ram enemies with fast vehicle
+      if (Math.abs(v.speed) > 6.5) {
+        const hitRadius = v.kind === 'atv' ? 1.5 : 2.3;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const en = this.enemies[i];
+          if (!en.dead && en.pos.distanceTo(v.pos) < hitRadius) {
+            this.damageEnemy(en, 140, true, new THREE.Vector3(fx, 0.25, fz), false);
+            this.hitMarkerTimer = 0.14;
+          }
+        }
+      }
+    }
+
+    const movedDist = Math.hypot(v.pos.x - prevX, v.pos.z - prevZ);
+    this.vehiclesDrivenMeters += movedDist;
+
+    v.model.root.position.copy(v.pos);
+    v.model.root.rotation.order = 'YXZ';
+    v.model.root.rotation.y = v.yaw;
+    v.model.root.rotation.x = v.pitch;
+    v.model.root.rotation.z = v.roll;
+
+    this.playerPos.copy(v.pos);
+
+    // Third-person chase camera behind look direction
+    const camDist = v.kind === 'heli' ? 13.5 : v.kind === 'apc' || v.kind === 'truck' ? 9.5 : v.kind === 'atv' ? 5.8 : 7.5;
+    const camHeight = v.kind === 'heli' ? 4.4 : v.kind === 'atv' ? 2.4 : 3.2;
+    _forward.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    const pitchLift = Math.sin(this.playerPitch) * camDist * 0.65;
+    const camX = v.pos.x - _forward.x * camDist;
+    const camZ = v.pos.z - _forward.z * camDist;
+    const minCamFloor = walkableHeightAt(camX, camZ, v.pos.y + 8, this.collisions).y + 1.0;
+    const camY = Math.max(minCamFloor, v.pos.y + camHeight + pitchLift);
+
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(v.pos.x + _forward.x * 5, v.pos.y + 1.7, v.pos.z + _forward.z * 5);
+
+    if (Math.abs(this.camera.fov - this.settings.fov) > 0.2) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.settings.fov, 10, dt);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private updateAllyPatrols(dt: number): void {
+    const liveEnemies = this.enemies.filter((e) => !e.dead);
+    const allyPositions = this.allyPatrols.filter((a) => !a.dead).map((a) => a.pos);
+
+    for (let i = this.allyPatrols.length - 1; i >= 0; i--) {
+      const al = this.allyPatrols[i];
+      if (al.muzzleTimer > 0) {
+        al.muzzleTimer -= dt;
+        if (al.muzzleTimer <= 0) al.rig.muzzleFlash.visible = false;
+      }
+      if (al.dead) {
+        al.deathTimer += dt;
+        if (al.ragdoll && al.ragdoll.active) {
+          stepSoldierRagdoll(al.ragdoll, dt, this.collisions);
+          syncRagdollToRig(al.ragdoll, al.rig);
+        }
+        if (al.deathTimer > 9) {
+          this.scene.remove(al.rig.root);
+          this.allyPatrols.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (al.fireCooldown > 0) al.fireCooldown -= dt;
+
+      if (this.gameMode === 'skirmish') {
+        const nextCp = this.capturePoints.find((cp) => !cp.captured);
+        if (nextCp) {
+          al.targetX = nextCp.x + ((i % 3) - 1) * 4;
+          al.targetZ = nextCp.z + (i % 2) * 3;
+        }
+      }
+
+      let nearestEnemy: EnemyActor | null = null;
+      let nearestDist = 58;
+      for (let eIdx = 0; eIdx < liveEnemies.length; eIdx++) {
+        const d = liveEnemies[eIdx].pos.distanceTo(al.pos);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestEnemy = liveEnemies[eIdx];
+        }
+      }
+
+      const distGoal = Math.hypot(al.targetX - al.pos.x, al.targetZ - al.pos.z);
+      if (distGoal > 3.5 && (!nearestEnemy || nearestDist > 24)) {
+        const navRes = this.steerViaNavPath(
+          al.pos,
+          al.vel,
+          al.targetX,
+          al.targetZ,
+          al.path,
+          al.pathIndex,
+          al.repathTimer,
+          4.4,
+          dt,
+          i,
+          allyPositions
+        );
+        al.path = navRes.path;
+        al.pathIndex = navRes.pathIndex;
+        al.repathTimer = navRes.repathTimer;
+      } else {
+        al.vel.x = THREE.MathUtils.damp(al.vel.x, 0, 10, dt);
+        al.vel.z = THREE.MathUtils.damp(al.vel.z, 0, 10, dt);
+      }
+
+      al.pos.y = walkableHeightAt(al.pos.x, al.pos.z, al.pos.y, this.collisions).y;
+      al.rig.root.position.copy(al.pos);
+
+      let targetYaw = al.yaw;
+      if (nearestEnemy) {
+        targetYaw = Math.atan2(nearestEnemy.pos.x - al.pos.x, nearestEnemy.pos.z - al.pos.z);
+        if (al.fireCooldown <= 0) {
+          al.fireCooldown = 0.52 + Math.random() * 0.45;
+          _v1.copy(al.pos).add(new THREE.Vector3(0, 1.35, 0));
+          _v2.copy(nearestEnemy.pos).add(new THREE.Vector3(0, 1.15, 0)).sub(_v1);
+          const rayLen = _v2.length();
+          _v2.normalize();
+          _raycaster.set(_v1, _v2);
+          _raycaster.far = rayLen;
+          const occTargets: THREE.Object3D[] = this.terrainMesh
+            ? [this.terrainMesh, ...this.collisions.occluders]
+            : [...this.collisions.occluders];
+          if (_raycaster.intersectObjects(occTargets, false).length === 0) {
+            this.spawnTracer(_v1, _v2, 118, true, 16);
+            al.rig.muzzleFlash.visible = true;
+            al.muzzleTimer = 0.05;
+            this.audio.playGunshot(false, _v1, 1.0);
+            if (Math.random() < 0.38) {
+              this.damageEnemy(nearestEnemy, 16, false, _v2.clone(), false);
+            }
+          }
+        }
+      } else if (Math.hypot(al.vel.x, al.vel.z) > 0.5) {
+        targetYaw = Math.atan2(al.vel.x, al.vel.z);
+      }
+
+      al.yaw = lerpAngle(al.yaw, targetYaw, 9, dt);
+      al.rig.root.rotation.y = al.yaw;
+      const spd = Math.hypot(al.vel.x, al.vel.z);
+      al.phase += dt * (spd > 3.6 ? 10 : 6.5);
+      animateSoldierRig(al.rig, spd > 3.6 ? 'run' : spd > 0.4 ? 'walk' : 'idle', al.phase, 0, dt, 0);
+    }
+  }
+
+  private updateLivingWorld(dt: number): void {
+    if (this.gameMode === 'training') return;
+
+    this.randomEventTimer -= dt;
+    if (this.randomEventTimer <= 0) {
+      this.randomEventTimer = 28 + Math.random() * 14;
+      const roll = Math.floor(Math.random() * 4);
+      if (roll === 0) {
+        const dropX = THREE.MathUtils.clamp(
+          this.playerPos.x + (Math.random() - 0.5) * 28,
+          PLAYABLE_BOUNDS.minX + 16,
+          PLAYABLE_BOUNDS.maxX - 16
+        );
+        const dropZ = THREE.MathUtils.clamp(
+          this.playerPos.z + 18 + Math.random() * 16,
+          PLAYABLE_BOUNDS.minZ + 16,
+          PLAYABLE_BOUNDS.maxZ - 16
+        );
+        this.spawnPickupAt(`supply-${Date.now()}`, Math.random() < 0.5 ? 'ammo' : 'medkit', dropX, dropZ);
+        this.activeEventBanner = 'Сброшен контейнер снабжения союзной авиации';
+        this.eventBannerTimer = 6.5;
+        this.pushRadio('Борт-07', 'Авиация', 'Сброс контейнера боеприпасов в вашем квадрате!', 'event');
+      } else if (roll === 1 && this.enemies.filter((e) => !e.dead).length < 16) {
+        const fx = THREE.MathUtils.clamp(
+          this.playerPos.x + (Math.random() > 0.5 ? 42 : -42),
+          PLAYABLE_BOUNDS.minX + 12,
+          PLAYABLE_BOUNDS.maxX - 12
+        );
+        const fz = THREE.MathUtils.clamp(
+          this.playerPos.z + 32,
+          PLAYABLE_BOUNDS.minZ + 12,
+          PLAYABLE_BOUNDS.maxZ - 12
+        );
+        this.spawnEnemyWave({ count: 3, centerX: fx, centerZ: fz, spread: 16 });
+        this.activeEventBanner = 'Разведка: обнаружен фланговый патруль противника';
+        this.eventBannerTimer = 6.0;
+        this.pushRadio('Сокол', 'Разведчик', 'С фланга выдвинулся свежий дозор противника!', 'alert');
+      } else if (roll === 2 && this.enemyDrones.filter((d) => !d.dead).length < 3) {
+        const fx = THREE.MathUtils.clamp(this.playerPos.x + (Math.random() - 0.5) * 35, -80, 80);
+        const fz = THREE.MathUtils.clamp(this.playerPos.z + 45, -90, 90);
+        this.spawnEnemyWave({ count: 0, centerX: fx, centerZ: fz, spread: 8, includeFpv: true });
+        this.activeEventBanner = 'Внимание: воздушная тревога FPV-дронов';
+        this.eventBannerTimer = 5.5;
+      } else if (this.gameMode === 'freeroam' || this.gameMode === 'survival') {
+        const weathers: WeatherMode[] = ['clear', 'mist', 'overcast', 'rain', 'storm'];
+        this.activeWeather = weathers[Math.floor(Math.random() * weathers.length)];
+        this.applyWeatherPreset();
+        this.activeEventBanner = 'Изменение погодных условий в секторе';
+        this.eventBannerTimer = 5.0;
+      }
+    }
+  }
+
+  private updateSteelTargets(dt: number): void {
+    for (let i = 0; i < this.steelTargets.length; i++) {
+      const st = this.steelTargets[i];
+      if (st.downTimer > 0) {
+        st.downTimer = Math.max(0, st.downTimer - dt);
+        st.plate.rotation.x = THREE.MathUtils.damp(st.plate.rotation.x, -Math.PI * 0.44, 14, dt);
+      } else {
+        st.plate.rotation.x = THREE.MathUtils.damp(st.plate.rotation.x, 0, 9, dt);
+      }
+    }
+  }
+
+  private updateModeLogic(dt: number): void {
+    const mode = this.gameMode;
+    if (mode === 'campaign' || mode === 'multi_stage') return;
+
+    const liveEnemies = this.enemies.filter((e) => !e.dead);
+
+    if (mode === 'freeroam') {
+      this.freeroamSpawnTimer -= dt;
+      if (this.freeroamSpawnTimer <= 0 && liveEnemies.length < 10) {
+        this.freeroamSpawnTimer = 22;
+        const rx = (Math.random() - 0.5) * 90;
+        const rz = THREE.MathUtils.clamp(this.playerPos.z + (Math.random() > 0.5 ? 48 : -48), -90, 90);
+        this.spawnEnemyWave({ count: 4, centerX: rx, centerZ: rz, spread: 26, includeDrone: Math.random() < 0.4 });
+      }
+    } else if (mode === 'skirmish') {
+      let capturedCount = 0;
+      for (let i = 0; i < this.capturePoints.length; i++) {
+        const cp = this.capturePoints[i];
+        if (cp.captured) {
+          capturedCount++;
+          continue;
+        }
+        let allyPresence = Math.hypot(this.playerPos.x - cp.x, this.playerPos.z - cp.z) <= cp.radius ? 2 : 0;
+        this.squad.forEach((s) => {
+          if (s.state !== 'DOWNED' && Math.hypot(s.pos.x - cp.x, s.pos.z - cp.z) <= cp.radius) allyPresence++;
+        });
+        this.allyPatrols.forEach((a) => {
+          if (!a.dead && Math.hypot(a.pos.x - cp.x, a.pos.z - cp.z) <= cp.radius) allyPresence++;
+        });
+        const enemyPresence = liveEnemies.filter(
+          (e) => Math.hypot(e.pos.x - cp.x, e.pos.z - cp.z) <= cp.radius
+        ).length;
+
+        if (allyPresence > enemyPresence) {
+          cp.progress = Math.min(100, cp.progress + dt * 11 * (allyPresence - enemyPresence));
+          if (cp.progress >= 100) {
+            cp.captured = true;
+            capturedCount++;
+            this.xpEarnedSession += 140;
+            this.modeScore += 250;
+            this.pushRadio('Ворон', 'Командир', `${cp.label} захвачен! Переходим к следующему рубежу!`, 'command');
+          }
+        }
+      }
+
+      if (this.allyPatrols.filter((a) => !a.dead).length < 2) {
+        this.spawnAllyPatrols(2, this.playerPos.x - 10, this.playerPos.z - 12, 0, 18);
+      }
+
+      if (capturedCount >= this.capturePoints.length) {
+        this.completeOperation(350);
+      }
+    } else if (mode === 'defense') {
+      if (this.baseHp === null) return;
+      const nearBase = liveEnemies.filter((e) => Math.hypot(e.pos.x, e.pos.z - 8) < 15).length;
+      if (nearBase > 0) {
+        this.baseHp = Math.max(0, this.baseHp - nearBase * 8.5 * dt);
+        if (this.baseHp <= 0) {
+          this.missionEnded = true;
+          this.audio.updateVehicleAudio(null, 0);
+          if (document.pointerLockElement) document.exitPointerLock();
+          this.callbacks.onMissionFailed(
+            'Командный узел базы уничтожен силами противника.',
+            this.buildCompletionStats(0)
+          );
+          return;
+        }
+      }
+
+      if (liveEnemies.length === 0) {
+        if (this.defenseWave >= 5) {
+          this.completeOperation(450);
+          return;
+        }
+        this.defenseWaveDelay -= dt;
+        if (this.defenseWaveDelay <= 0) {
+          this.defenseWave++;
+          this.defenseWaveDelay = 6;
+          this.xpEarnedSession += 95;
+          const cnt = 5 + this.defenseWave * 2;
+          this.spawnEnemyWave({
+            count: cnt,
+            centerX: (Math.random() - 0.5) * 32,
+            centerZ: 68,
+            spread: 36,
+            includeMarksman: this.defenseWave >= 2,
+            includeDrone: this.defenseWave >= 2,
+            includeFpv: this.defenseWave >= 3,
+          });
+          this.activeEventBanner = `Волна штурма ${this.defenseWave}/5 на подходе!`;
+          this.eventBannerTimer = 5.0;
+          this.pushRadio('Ворон', 'Командир', `Внимание! Идёт ${this.defenseWave}-я волна атаки! Всем на рубеж!`, 'alert');
+        }
+      }
+    } else if (mode === 'convoy_escort') {
+      const cv = this.convoyVehicle;
+      if (!cv || this.convoyHp === null) return;
+
+      const nearbyEnemies = liveEnemies.filter((e) => e.pos.distanceTo(cv.pos) < 24);
+      if (nearbyEnemies.length > 0) {
+        this.convoyHp = Math.max(0, this.convoyHp - nearbyEnemies.length * 9 * dt);
+        cv.hp = this.convoyHp;
+        if (this.convoyHp <= 0) {
+          this.missionEnded = true;
+          this.audio.updateVehicleAudio(null, 0);
+          if (document.pointerLockElement) document.exitPointerLock();
+          this.callbacks.onMissionFailed(
+            'Бронегрузовик колонны уничтожен в засаде.',
+            this.buildCompletionStats(0)
+          );
+          return;
+        }
+      }
+
+      // Advance along road if clear of direct frontal blockers
+      const blocked = nearbyEnemies.length > 1;
+      const moveSpeed = blocked ? 1.1 : 5.4;
+      const nextZ = Math.min(86, cv.pos.z + moveSpeed * dt);
+      const nextX = roadCenterX(nextZ, this.mission.mapId);
+      const dx = nextX - cv.pos.x;
+      const dz = nextZ - cv.pos.z;
+      cv.yaw = Math.atan2(dx, Math.max(0.01, dz));
+      cv.pos.set(nextX, walkableHeightAt(nextX, nextZ, 30, this.collisions).y, nextZ);
+      cv.model.root.position.copy(cv.pos);
+      cv.model.root.rotation.y = cv.yaw;
+      cv.model.wheels.forEach((w) => {
+        w.rotation.x += (moveSpeed * dt) / 0.48;
+      });
+
+      this.convoyProgress = Math.round(((cv.pos.z + 86) / 172) * 100);
+      if (this.convoyProgress >= 35 && this.convoyAmbushStage === 0) {
+        this.convoyAmbushStage = 1;
+        this.spawnEnemyWave({ count: 6, centerX: roadCenterX(18, this.mission.mapId), centerZ: 18, spread: 28, includeDrone: true });
+        this.pushRadio('Сокол', 'Разведчик', 'Засада на трассе перед конвоем! Расчищаем дорогу!', 'alert');
+      } else if (this.convoyProgress >= 72 && this.convoyAmbushStage === 1) {
+        this.convoyAmbushStage = 2;
+        this.spawnEnemyWave({ count: 7, centerX: roadCenterX(62, this.mission.mapId), centerZ: 62, spread: 28, includeMarksman: true, includeFpv: true });
+        this.pushRadio('Ворон', 'Командир', 'Вторая засада перед выходом! Прикройте грузовик!', 'alert');
+      }
+
+      if (cv.pos.z >= 84) {
+        this.completeOperation(420);
+      }
+    } else if (mode === 'survival') {
+      if (liveEnemies.length === 0) {
+        this.survivalWave++;
+        this.modeScore += 220;
+        this.xpEarnedSession += 85;
+        const cnt = 4 + Math.min(10, this.survivalWave * 2);
+        this.spawnEnemyWave({
+          count: cnt,
+          centerX: (Math.random() - 0.5) * 44,
+          centerZ: Math.random() > 0.5 ? 58 : -48,
+          spread: 36,
+          includeMarksman: this.survivalWave >= 2,
+          includeDrone: this.survivalWave >= 2,
+          includeFpv: this.survivalWave >= 3,
+        });
+        if (this.survivalWave % 2 === 0) {
+          this.spawnPickupAt(`surv-drop-${this.survivalWave}`, 'ammo', this.playerPos.x + 5, this.playerPos.z + 5);
+          this.spawnPickupAt(`surv-med-${this.survivalWave}`, 'medkit', this.playerPos.x - 5, this.playerPos.z + 5);
+        }
+        this.activeEventBanner = `Выживание: Волна ${this.survivalWave}`;
+        this.eventBannerTimer = 5.0;
+        this.pushRadio('Ворон', 'Командир', `Волна ${this.survivalWave}! Сброшены боеприпасы, держим оборону.`, 'command');
+      }
+    }
+  }
+
+  private updateInteractions(dt: number): void {
+    this.interactTargetLabel = null;
+    if (this.cameraMode !== 'fps') {
+      this.interactProgress = 0;
+      return;
+    }
+
+    const ePressed = this.keys.has('KeyE');
+
+    // Interactive Doors in Rural Village & Command Bunker
+    for (let i = 0; i < this.collisions.doors.length; i++) {
+      const door = this.collisions.doors[i];
+      if (door.hingePos.distanceTo(this.playerPos) < 2.9) {
+        this.interactTargetLabel = door.isOpen ? '[E] Закрыть дверь' : '[E] Открыть дверь';
+        if (ePressed) {
+          door.isOpen = !door.isOpen;
+          const box = this.collisions.boxes[door.colliderIndex];
+          if (door.isOpen) {
+            this.navGrid.markBox(box, 0);
+            box.maxY = -100;
+          } else {
+            box.maxY = this.initialBoxMaxY[door.colliderIndex];
+            this.navGrid.markBox(box, 1);
+          }
+          this.audio.playDoorToggle(door.hingePos);
+          if (this.isMultiplayer && this.mpClient) {
+            this.mpClient.sendDoorToggle(door.id);
+          }
+          this.keys.delete('KeyE');
+        }
+        return;
+      }
+    }
+
+    for (let i = 0; i < this.pickups.length; i++) {
+      const p = this.pickups[i];
+      if (p.collected) continue;
+      if (p.pos.distanceTo(this.playerPos) < 2.8) {
+        const label =
+          p.type === 'ammo'
+            ? '[E] Пополнить боеприпасы и гранаты'
+            : p.type === 'medkit'
+            ? '[E] Пополнить аптечки и подлечиться'
+            : p.type === 'side_intel'
+            ? '[E] Выполнить доп. задачу: забрать носитель'
+            : '[E] Забрать разведданные';
+        this.interactTargetLabel = label;
+        if (ePressed) {
+          p.collected = true;
+          this.scene.remove(p.mesh);
+          this.audio.playPickup();
+          if (this.isMultiplayer && this.mpClient) {
+            this.mpClient.sendPickupCollect(p.id);
+          }
+          if (p.type === 'ammo') {
+            const pMag = PRIMARY_WEAPONS[this.activeLoadout.primary].magSize;
+            const sMag = SECONDARY_WEAPONS[this.activeLoadout.secondary].magSize;
+            this.rifleReserve += pMag * 3;
+            this.pistolReserve += sMag * 2;
+            this.grenadeCount = Math.min(5, this.grenadeCount + 1);
+            this.pushRadio('Молот', 'Штурмовик', 'Боекомплект и гранаты пополнены.');
+          } else if (p.type === 'medkit') {
+            this.hp = Math.min(this.maxHp, this.hp + 45);
+            this.armor = Math.min(this.maxArmor, this.armor + 25);
+            this.medkitCount = Math.min(5, this.medkitCount + 1);
+            this.pushRadio('Док', 'Медик', 'Медпакет применён, броня и аптечки пополнены.');
+          } else if (p.type === 'side_intel') {
+            this.sideObjectiveDone = true;
+            const bonus = this.mission.sideObjective?.xpBonus ?? 120;
+            this.xpEarnedSession += bonus;
+            this.pushRadio('Ворон', 'Командир', `Доп. задача выполнена! (+${bonus} XP)`, 'command');
+          } else {
+            this.pushRadio('Ворон', 'Командир', 'Планшет с данными противника получен!');
+          }
+          this.keys.delete('KeyE');
+        }
+        return;
+      }
+    }
+
+    for (let i = 0; i < this.ewZones.length; i++) {
+      const ez = this.ewZones[i];
+      if (ez.disabled) continue;
+      if (Math.hypot(this.playerPos.x - ez.x, this.playerPos.z - ez.z) < 4.5) {
+        const hasSapper = this.squad.some((s) => s.classId === 'sapper' && s.state !== 'DOWNED');
+        this.interactTargetLabel = `[E] Удерживайте — отключить «${ez.label}»`;
+        if (ePressed) {
+          this.interactProgress += dt / (hasSapper ? 0.9 : 1.4);
+          if (this.interactProgress >= 1) {
+            this.interactProgress = 0;
+            this.disableJammer(ez);
+            this.keys.delete('KeyE');
+          }
+        } else {
+          this.interactProgress = Math.max(0, this.interactProgress - dt * 2);
+        }
+        return;
+      }
+    }
+
+    for (let i = 0; i < this.rescueSurvivors.length; i++) {
+      const sv = this.rescueSurvivors[i];
+      if (!sv.rescued && sv.pos.distanceTo(this.playerPos) < 3.6) {
+        this.interactTargetLabel = `[E] Эвакуировать: ${sv.name}`;
+        if (ePressed) {
+          sv.rescued = true;
+          this.survivorsRescued++;
+          this.xpEarnedSession += 65;
+          animateSoldierRig(sv.rig, 'idle', 0, 0);
+          this.audio.playPickup();
+          this.pushRadio(sv.name, 'Специалист', 'Спасибо, парни! Иду к точке сбора с вашим отрядом!');
+          this.keys.delete('KeyE');
+        }
+        return;
+      }
+    }
+
+    if (
+      this.convoyVehicle &&
+      this.convoyHp !== null &&
+      this.convoyHp < this.convoyVehicle.maxHp &&
+      this.convoyVehicle.pos.distanceTo(this.playerPos) < 4.8
+    ) {
+      this.interactTargetLabel = '[E] Удерживайте — ремонт конвоя';
+      if (ePressed) {
+        const hasSapper = this.squad.some((s) => s.classId === 'sapper' && s.state !== 'DOWNED');
+        this.interactProgress += dt / (hasSapper ? 0.9 : 1.4);
+        if (this.interactProgress >= 1) {
+          this.interactProgress = 0;
+          this.convoyHp = Math.min(this.convoyVehicle.maxHp, this.convoyHp + 280);
+          this.convoyVehicle.hp = this.convoyHp;
+          this.audio.playPickup();
+          this.pushRadio('Шмель', 'Техник', 'Полевой ремонт конвоя завершён!', 'command');
+          this.keys.delete('KeyE');
+        }
+      } else {
+        this.interactProgress = Math.max(0, this.interactProgress - dt * 2);
+      }
+      return;
+    }
+
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (v.isConvoy || v.hp <= 0) continue;
+      if (v.pos.distanceTo(this.playerPos) < (v.kind === 'heli' ? 5.2 : 4.2)) {
+        this.interactTargetLabel = `[E] Сесть за руль: ${v.spec.shortName}`;
+        if (ePressed) {
+          this.keys.delete('KeyE');
+          this.enterVehicle(v);
+        }
+        return;
+      }
+    }
+
+    for (let i = 0; i < this.squad.length; i++) {
+      const ally = this.squad[i];
+      if (ally.state === 'DOWNED' && ally.pos.distanceTo(this.playerPos) < 3.0) {
+        this.interactTargetLabel = `[E] Поднять бойца: ${ally.callsign}`;
+        if (ePressed) {
+          ally.state = 'FOLLOW';
+          ally.hp = Math.round(ally.maxHp * 0.7);
+          this.audio.playPickup();
+          this.pushRadio(ally.callsign, ally.role, 'Вытащил! Спасибо, командир!');
+          this.keys.delete('KeyE');
+        }
+        return;
+      }
+    }
+
+    const canExtractNow =
+      this.gameMode === 'freeroam' ||
+      this.gameMode === 'training' ||
+      (this.gameMode === 'survival' && this.survivalWave >= 2) ||
+      (this.gameMode === 'search_rescue' &&
+        this.rescueSurvivors.length > 0 &&
+        this.rescueSurvivors.every((sv) => sv.rescued));
+    if (canExtractNow) {
+      const exDist = Math.hypot(this.playerPos.x - 0, this.playerPos.z - 88);
+      if (exDist < 8) {
+        this.interactTargetLabel = '[E] Завершить выход и эвакуироваться';
+        if (ePressed) {
+          this.keys.delete('KeyE');
+          this.completeOperation(this.gameMode === 'survival' ? this.survivalWave * 50 : 120);
+        }
+        return;
+      }
+    }
+
+    this.interactProgress = 0;
+  }
+
+  private updateMissionStages(dt: number): void {
+    const stage = this.mission.stages[this.stageIndex];
+    if (!stage) return;
+
+    let completed = false;
+    const dist = Math.hypot(this.playerPos.x - stage.targetX, this.playerPos.z - stage.targetZ);
+
+    if (stage.type === 'reach') {
+      if (dist <= stage.radius) completed = true;
+    } else if (stage.type === 'clear_zone') {
+      const remaining = this.enemies.filter(
+        (e) =>
+          !e.dead &&
+          Math.hypot(e.pos.x - stage.targetX, e.pos.z - stage.targetZ) <= stage.radius + 18
+      ).length;
+      if (remaining === 0) completed = true;
+    } else if (stage.type === 'disable_jammer') {
+      const jammerDone = this.ewZones.every(
+        (ez) => Math.hypot(ez.x - stage.targetX, ez.z - stage.targetZ) > 10 || ez.disabled
+      );
+      if (jammerDone) completed = true;
+    } else if (stage.type === 'rescue') {
+      if (this.rescueSurvivors.length > 0) {
+        if (this.rescueSurvivors.every((sv) => sv.rescued)) completed = true;
+      } else {
+        const intel = this.pickups.find((p) => p.type === 'intel');
+        if (!intel || intel.collected) completed = true;
+      }
+    } else if (stage.type === 'hold_evac') {
+      if (dist <= stage.radius) {
+        this.stageHoldTimer += dt;
+        if (
+          Math.floor(this.stageHoldTimer) === 12 &&
+          this.enemies.filter((e) => !e.dead).length < 4
+        ) {
+          this.spawnEnemyWave({
+            count: 4,
+            centerX: 0,
+            centerZ: 62,
+            spread: 26,
+            includeFpv: true,
+          });
+        }
+        if (this.stageHoldTimer >= (stage.holdDuration ?? 30)) {
+          completed = true;
+        }
+      }
+    }
+
+    if (completed) {
+      if (this.stageIndex + 1 < this.mission.stages.length) {
+        this.activateStage(this.stageIndex + 1);
+      } else {
+        this.completeOperation(this.mission.xpReward);
+      }
+    }
+  }
+
+  private computeDroneTargets(): DroneTargetBox[] {
+    if (this.cameraMode !== 'recon_drone' && this.cameraMode !== 'fpv_drone') return [];
+    const results: DroneTargetBox[] = [];
+    const camPos = this.camera.position;
+
+    const projectTarget = (
+      id: string,
+      worldPos: THREE.Vector3,
+      kind: DroneTargetBox['kind'],
+      label: string
+    ) => {
+      const d = worldPos.distanceTo(camPos);
+      if (d > 110) return;
+      _proj.copy(worldPos).project(this.camera);
+      if (_proj.z > 1 || _proj.z < -1) return;
+      const sx = (_proj.x + 1) * 0.5;
+      const sy = (1 - _proj.y) * 0.5;
+      if (sx < 0.05 || sx > 0.95 || sy < 0.05 || sy > 0.95) return;
+      results.push({ id, screenX: sx, screenY: sy, distance: Math.round(d), kind, label });
+    };
+
+    this.enemies.forEach((e) => {
+      if (!e.dead) {
+        _v4.copy(e.pos).add(new THREE.Vector3(0, 1.3, 0));
+        projectTarget(e.id, _v4, 'enemy', e.archetype === 'marksman' ? 'СНАЙПЕР' : 'ПЕХОТА');
+      }
+    });
+    this.enemyDrones.forEach((ed) => {
+      if (!ed.dead) projectTarget(ed.id, ed.pos, 'drone', ed.isFpv ? 'FPV-УГРОЗА' : 'БПЛА');
+    });
+    this.ewZones.forEach((ez) => {
+      if (!ez.disabled) {
+        _v4.set(ez.x, groundHeightAt(ez.x, ez.z) + 3.5, ez.z);
+        projectTarget(ez.id, _v4, 'ew', 'РЭБ');
+      }
+    });
+    this.vehicles.forEach((v) => {
+      if (v !== this.activeVehicle && v.hp > 0) {
+        _v4.copy(v.pos).add(new THREE.Vector3(0, 1.5, 0));
+        projectTarget(v.id, _v4, 'vehicle', v.spec.shortName.toUpperCase());
+      }
+    });
+
+    return results.slice(0, 12);
+  }
+
+  private emitHudSnapshot(): void {
+    const activeEwPos =
+      this.cameraMode === 'recon_drone'
+        ? this.reconDronePos
+        : this.cameraMode === 'fpv_drone'
+        ? this.fpvDronePos
+        : this.playerPos;
+    const { ew: ewInt, signal: sigStrength } = this.computeEwInterference(activeEwPos);
+
+    let objectives: ObjectiveState[] = [];
+    if (this.isMultiplayer && this.mpRoom) {
+      if (this.mpRoom.mode === 'domination') {
+        objectives = this.mpCapturePoints.map((cp) => ({
+          id: cp.id,
+          title: cp.label,
+          description:
+            cp.owner === 'alpha'
+              ? 'Контроль: «Альфа»'
+              : cp.owner === 'bravo'
+              ? 'Контроль: «Браво»'
+              : 'Спорный рубеж',
+          completed: cp.owner === this.mpTeam,
+          progressText: `${Math.round(Math.abs(cp.progress))}%`,
+          targetX: cp.x,
+          targetZ: cp.z,
+        }));
+      } else {
+        objectives = [
+          {
+            id: 'mp-obj',
+            title: this.mpRoom.name,
+            description:
+              this.mpRoom.mode === 'ffa'
+                ? 'Устраните соперников. Первый до 20 фрагов побеждает.'
+                : this.mpRoom.mode === 'tdm'
+                ? 'Командный бой до 25 очков. Координируйтесь с отрядом.'
+                : 'Совместная операция отряда на секторе.',
+            completed: false,
+            progressText:
+              this.mpRoom.mode === 'ffa'
+                ? `Фраги: ${this.kills}`
+                : `${this.mpTeamScores.alpha}:${this.mpTeamScores.bravo}`,
+            targetX: 0,
+            targetZ: 0,
+          },
+        ];
+      }
+    } else if (this.gameMode === 'campaign' || this.gameMode === 'multi_stage') {
+      objectives = this.mission.stages.map((st, idx) => {
+        let progressText: string | undefined;
+        if (idx === this.stageIndex) {
+          if (st.type === 'clear_zone') {
+            const left = this.enemies.filter(
+              (e) =>
+                !e.dead &&
+                Math.hypot(e.pos.x - st.targetX, e.pos.z - st.targetZ) <= st.radius + 18
+            ).length;
+            progressText = `Целей: ${left}`;
+          } else if (st.type === 'hold_evac') {
+            const rem = Math.max(0, Math.ceil((st.holdDuration ?? 30) - this.stageHoldTimer));
+            progressText = `${rem}с`;
+          } else {
+            const d = Math.round(Math.hypot(this.playerPos.x - st.targetX, this.playerPos.z - st.targetZ));
+            progressText = `${d} м`;
+          }
+        }
+        return {
+          id: st.id,
+          title: st.title,
+          description: st.description,
+          completed: idx < this.stageIndex,
+          progressText,
+          targetX: st.targetX,
+          targetZ: st.targetZ,
+        };
+      });
+      if (this.gameMode === 'campaign' && this.mission.sideObjective) {
+        const so = this.mission.sideObjective;
+        objectives.push({
+          id: so.id,
+          title: so.title,
+          description: so.description,
+          completed: this.sideObjectiveDone,
+          optional: true,
+          progressText: this.sideObjectiveDone
+            ? 'Готово'
+            : `${Math.round(Math.hypot(this.playerPos.x - so.x, this.playerPos.z - so.z))} м`,
+          targetX: so.x,
+          targetZ: so.z,
+        });
+      }
+    } else if (this.gameMode === 'skirmish') {
+      objectives = this.capturePoints.map((cp) => ({
+        id: cp.id,
+        title: cp.label,
+        description: 'Удерживайте рубеж до 100% контроля.',
+        completed: cp.captured,
+        progressText: cp.captured ? 'Занят' : `${Math.round(cp.progress)}%`,
+        targetX: cp.x,
+        targetZ: cp.z,
+      }));
+    } else if (this.gameMode === 'defense') {
+      objectives = [
+        {
+          id: 'def-hold',
+          title: `Оборона базы · Волна ${Math.max(1, this.defenseWave)}/5`,
+          description: 'Не допускайте врагов к командному узлу.',
+          completed: false,
+          progressText: `Прочность: ${Math.round(this.baseHp ?? 0)}`,
+          targetX: 0,
+          targetZ: 8,
+        },
+      ];
+    } else if (this.gameMode === 'convoy_escort') {
+      objectives = [
+        {
+          id: 'convoy-escort',
+          title: 'Сопровождение колонны до выхода',
+          description: 'Расчищайте засады и ремонтируйте грузовик [E].',
+          completed: (this.convoyProgress ?? 0) >= 100,
+          progressText: `${this.convoyProgress ?? 0}%`,
+          targetX: 0,
+          targetZ: 86,
+        },
+      ];
+    } else if (this.gameMode === 'search_rescue') {
+      const rescued = this.rescueSurvivors.filter((s) => s.rescued).length;
+      const allSaved = rescued >= this.rescueSurvivors.length && this.rescueSurvivors.length > 0;
+      objectives = [
+        ...this.rescueSurvivors.map((sv) => ({
+          id: sv.id,
+          title: `Найти: ${sv.name}`,
+          description: 'Подойдите к специалисту и нажмите [E].',
+          completed: sv.rescued,
+          progressText: sv.rescued ? 'Спасён' : `${Math.round(sv.pos.distanceTo(this.playerPos))} м`,
+          targetX: sv.pos.x,
+          targetZ: sv.pos.z,
+        })),
+        {
+          id: 'sr-evac',
+          title: 'Выйти к точке эвакуации [E]',
+          description: 'После спасения всех бойцов вернитесь на северную LZ.',
+          completed: false,
+          progressText: allSaved
+            ? `${Math.round(Math.hypot(this.playerPos.x, this.playerPos.z - 88))} м`
+            : `${rescued}/${this.rescueSurvivors.length}`,
+          targetX: 0,
+          targetZ: 88,
+        },
+      ];
+    } else if (this.gameMode === 'survival') {
+      objectives = [
+        {
+          id: 'surv-wave',
+          title: `Выживание · Волна ${this.survivalWave}`,
+          description: 'Уничтожайте волны. С 2-й волны открыта эвакуация [E] на севере.',
+          completed: false,
+          progressText: `Очки: ${this.modeScore}`,
+          targetX: 0,
+          targetZ: 88,
+        },
+      ];
+    } else if (this.gameMode === 'training') {
+      objectives = [
+        {
+          id: 'trn-range',
+          title: 'Стрельбище: поразить стальные мишени',
+          description: 'Проверьте оружие и оптику на падающих ростовых мишенях.',
+          completed: this.trainingTargetsHit >= 6,
+          progressText: `${this.trainingTargetsHit}/6`,
+          targetX: 0,
+          targetZ: -60,
+        },
+        {
+          id: 'trn-veh',
+          title: 'Испытание техники и БПЛА ([Q]/[G]/[E])',
+          description: 'Осмотрите автопарк и вертолёт Ми-8, затем выходите к точке LZ [E].',
+          completed: this.vehiclesDrivenMeters >= 80,
+          progressText: `${Math.round(this.vehiclesDrivenMeters)} м`,
+          targetX: 0,
+          targetZ: 88,
+        },
+      ];
+    } else {
+      objectives = [
+        {
+          id: 'free-patrol',
+          title: 'Свободный патруль сектора',
+          description: 'Исследуйте постройки, технику и выходите к LZ [E] по готовности.',
+          completed: false,
+          progressText: `${Math.round(Math.hypot(this.playerPos.x, this.playerPos.z - 88))} м`,
+          targetX: 0,
+          targetZ: 88,
+        },
+      ];
+    }
+
+    const markers: MapMarker[] = [];
+    if (this.isMultiplayer) {
+      const isCoop = this.mpRoom?.mode === 'coop_defense' || this.mpRoom?.mode === 'coop_patrol';
+      const isFfa = this.mpRoom?.mode === 'ffa';
+      this.remotePlayers.forEach((rp) => {
+        if (!rp.alive) return;
+        const isAlly = isCoop || (!isFfa && rp.team === this.mpTeam);
+        if (isAlly || rp.pos.distanceTo(this.playerPos) < 28) {
+          markers.push({
+            id: rp.id,
+            type: isAlly ? 'mp_ally' : 'mp_enemy',
+            x: rp.pos.x,
+            z: rp.pos.z,
+            label: rp.callsign,
+          });
+        }
+      });
+    }
+    this.squad.forEach((s) => {
+      markers.push({ id: s.id, type: 'squad', x: s.pos.x, z: s.pos.z, label: s.callsign });
+    });
+    this.allyPatrols.forEach((a) => {
+      if (!a.dead) markers.push({ id: a.id, type: 'ally_patrol', x: a.pos.x, z: a.pos.z, label: a.callsign });
+    });
+    this.rescueSurvivors.forEach((sv) => {
+      if (!sv.rescued) markers.push({ id: sv.id, type: 'survivor', x: sv.pos.x, z: sv.pos.z, label: sv.name });
+    });
+    this.vehicles.forEach((v) => {
+      if (v.hp <= 0) return;
+      if (v.isConvoy) {
+        markers.push({ id: v.id, type: 'convoy', x: v.pos.x, z: v.pos.z, label: 'Конвой' });
+      } else if (v !== this.activeVehicle) {
+        markers.push({ id: v.id, type: 'vehicle', x: v.pos.x, z: v.pos.z, label: v.spec.shortName });
+      }
+    });
+    this.enemies.forEach((e) => {
+      if (!e.dead && (e.spottedTimer > 0 || e.pos.distanceTo(this.playerPos) < 28)) {
+        markers.push({
+          id: e.id,
+          type: 'enemy',
+          x: e.pos.x,
+          z: e.pos.z,
+          spotted: e.spottedTimer > 0,
+        });
+      }
+    });
+    this.ewZones.forEach((ez) => {
+      if (!ez.disabled) {
+        markers.push({
+          id: ez.id,
+          type: 'ew_zone',
+          x: ez.x,
+          z: ez.z,
+          radius: ez.radius,
+          label: ez.label,
+        });
+      }
+    });
+    this.pickups.forEach((p) => {
+      if (!p.collected) {
+        markers.push({
+          id: p.id,
+          type: p.type === 'side_intel' ? 'event' : 'pickup',
+          x: p.pos.x,
+          z: p.pos.z,
+        });
+      }
+    });
+    if (this.cameraMode === 'recon_drone') {
+      markers.push({
+        id: 'ally-drone',
+        type: 'drone_ally',
+        x: this.reconDronePos.x,
+        z: this.reconDronePos.z,
+      });
+    }
+    this.enemyDrones.forEach((ed) => {
+      if (!ed.dead && (ed.spottedTimer > 0 || ed.pos.distanceTo(this.playerPos) < 48)) {
+        markers.push({ id: ed.id, type: 'drone_enemy', x: ed.pos.x, z: ed.pos.z });
+      }
+    });
+
+    const primaryObj = objectives.find((o) => !o.completed && !o.optional) ?? objectives[0];
+    if (primaryObj) {
+      markers.push({
+        id: 'cur-obj',
+        type: 'objective',
+        x: primaryObj.targetX,
+        z: primaryObj.targetZ,
+        label: primaryObj.title,
+      });
+    }
+    if (this.squadWaypoint) {
+      markers.push({
+        id: 'sq-wp',
+        type: 'waypoint',
+        x: this.squadWaypoint.x,
+        z: this.squadWaypoint.z,
+      });
+    }
+
+    const nearestEd = this.findNearestEnemyDrone();
+    const enemyDroneAlert = Boolean(nearestEd && nearestEd.distance < 60);
+    const enemyFpvAlert = Boolean(nearestEd && nearestEd.isFpv && nearestEd.distance < 55);
+
+    const ewAlertText =
+      this.ewSignalDisconnectedCooldown > 0
+        ? 'ПОТЕРЯ ВИДЕОКАНАЛА БПЛА — РЭБ ПОДАВЛЕНИЕ'
+        : ewInt > 0.35
+        ? 'ЗОНА РАДИОПОМЕХ РЭБ — ИСКАЖЕНИЕ КАНАЛА'
+        : null;
+
+    const isRifle = this.weaponSlot === 'rifle';
+    const primarySpec = PRIMARY_WEAPONS[this.activeLoadout.primary];
+    const secondarySpec = SECONDARY_WEAPONS[this.activeLoadout.secondary];
+    const opticSpec = OPTICS[this.activeLoadout.optic];
+    const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+
+    const activeDroneDist =
+      this.cameraMode === 'recon_drone'
+        ? Math.round(this.reconDronePos.distanceTo(this.playerPos))
+        : this.cameraMode === 'fpv_drone'
+        ? Math.round(this.fpvDronePos.distanceTo(this.playerPos))
+        : 0;
+
+    this.callbacks.onHudUpdate({
+      hp: Math.round(this.hp),
+      maxHp: this.maxHp,
+      armor: Math.round(this.armor),
+      maxArmor: this.maxArmor,
+      stamina: Math.round(this.stamina),
+      stance: this.stance,
+      weaponSlot: this.weaponSlot,
+      primaryWeaponName: primarySpec.name,
+      secondaryWeaponName: secondarySpec.name,
+      opticName: opticSpec.name,
+      fireMode: this.fireMode,
+      magAmmo: isRifle ? this.rifleMag : this.weaponSlot === 'pistol' ? this.pistolMag : 0,
+      maxMagAmmo: isRifle ? primarySpec.magSize : secondarySpec.magSize,
+      reserveAmmo: isRifle ? this.rifleReserve : this.weaponSlot === 'pistol' ? this.pistolReserve : 0,
+      grenades: this.grenadeCount,
+      medkits: this.medkitCount,
+      isReloading: this.isReloading,
+      isAiming: this.isAiming,
+      flashlightOn: this.flashlightOn,
+      nvgActive: this.nvgActive,
+      cameraMode: this.cameraMode,
+      vehicleKind: this.activeVehicle ? this.activeVehicle.kind : null,
+      vehicleName: this.activeVehicle ? this.activeVehicle.spec.name : null,
+      vehicleSpeedKmh: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0,
+      vehicleHp: this.activeVehicle ? Math.round(this.activeVehicle.hp) : 0,
+      vehicleMaxHp: this.activeVehicle ? this.activeVehicle.maxHp : 0,
+      vehicleHasTurret: Boolean(this.activeVehicle?.spec.hasTurret),
+      droneBattery: Math.round(this.droneBattery),
+      droneActive: this.cameraMode === 'recon_drone' || this.cameraMode === 'fpv_drone',
+      droneAltitude: Math.round(
+        this.cameraMode === 'recon_drone'
+          ? this.reconDronePos.y - groundHeightAt(this.reconDronePos.x, this.reconDronePos.z)
+          : this.cameraMode === 'fpv_drone'
+          ? this.fpvDronePos.y - groundHeightAt(this.fpvDronePos.x, this.fpvDronePos.z)
+          : 0
+      ),
+      droneDistance: activeDroneDist,
+      droneZoom: this.reconDroneZoom,
+      droneTargets: this.computeDroneTargets(),
+      fpvCooldown: Math.ceil(this.fpvCooldown),
+      fpvMaxCooldown: this.fpvMaxCooldown,
+      signalStrength: sigStrength,
+      ewInterference: ewInt,
+      ewAlertText,
+      enemyDroneAlert,
+      enemyFpvAlert,
+      crosshairSpread:
+        (this.isAiming ? 2 : 8) + horizSpeed * 1.4 + this.recoilPitch * 140,
+      hitMarkerTimer: this.hitMarkerTimer,
+      headshotMarker: this.headshotMarker,
+      damageFlashTimer: this.damageFlashTimer,
+      damageDirectionAngle: this.damageDirectionAngle,
+      interactPrompt: this.interactTargetLabel,
+      interactProgress: this.interactProgress,
+      playerX: this.playerPos.x,
+      playerY: this.playerPos.y,
+      playerZ: this.playerPos.z,
+      playerYaw: this.playerYaw,
+      mapId: this.mission.mapId,
+      gameMode: this.gameMode,
+      weather: this.activeWeather,
+      timeOfDay: this.activeTimeOfDay,
+      zoneName: getZoneNameAt(this.playerPos.x, this.playerPos.z, this.mission.mapId),
+      missionIndex: this.mission.index,
+      missionTitle: `${this.mission.code} · ${this.mission.title}`,
+      missionTimer: this.missionTimer,
+      survivalWave: this.survivalWave,
+      modeScore: this.modeScore,
+      convoyHp: this.convoyHp !== null ? Math.round(this.convoyHp) : null,
+      convoyProgress: this.convoyProgress,
+      baseHp: this.baseHp !== null ? Math.round(this.baseHp) : null,
+      activeEventBanner: this.activeEventBanner,
+      activeChoice: this.activeChoice,
+      objectives,
+      squad: this.squad.map((s) => ({
+        id: s.id,
+        callsign: s.callsign,
+        role: s.role,
+        classId: s.classId,
+        level: s.level,
+        hp: Math.round(s.hp),
+        maxHp: s.maxHp,
+        state: s.state,
+        distanceToPlayer: Math.round(s.pos.distanceTo(this.playerPos)),
+        downedTimer: Math.ceil(s.downedTimer),
+        x: s.pos.x,
+        z: s.pos.z,
+      })),
+      squadCommand: this.squadCommand,
+      squadWaypoint: this.squadWaypoint,
+      markers,
+      radioLog: this.radioLog,
+      kills: this.kills,
+      headshots: this.headshots,
+      dronesDestroyed: this.dronesDestroyed,
+      jammersDisabled: this.jammersDisabled,
+      xpEarnedSession: this.xpEarnedSession,
+      pointerLocked: this.pointerLocked,
+      isMultiplayer: this.isMultiplayer,
+      mpMode: this.mpRoom?.mode,
+      mpRoomName: this.mpRoom?.name,
+      mpTeam: this.mpTeam,
+      mpAlive: this.mpAlive,
+      mpRespawnTimer: Math.ceil(this.mpRespawnTimer),
+      mpTeamScores: this.mpTeamScores,
+      mpTimeRemaining: this.mpTimeRemaining,
+      mpCapturePoints: this.mpCapturePoints,
+      mpPlayers: this.mpRoom?.players ?? [],
+      mpKillfeed: this.mpKillfeed,
+      mpChatMessages: this.mpChatMessages,
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.cleanupMultiplayerBindings();
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.cleanupListeners();
+    this.audio.dispose();
+    this.clearDynamicEntities();
+    if (this.terrainMesh) {
+      this.scene.remove(this.terrainMesh);
+      this.terrainMesh.geometry.dispose();
+      (this.terrainMesh.material as THREE.Material).dispose();
+      this.terrainMesh = null;
+    }
+    if (this.worldGroup) {
+      this.scene.remove(this.worldGroup);
+      disposeObject3D(this.worldGroup);
+      this.worldGroup = null;
+    }
+    this.tracerGeo.dispose();
+    this.allyTracerMat.dispose();
+    this.enemyTracerMat.dispose();
+    this.casingGeo.dispose();
+    this.casingMat.dispose();
+    this.grenadeGeo.dispose();
+    this.grenadeMat.dispose();
+    this.woodShardGeo.dispose();
+    this.woodShardMat.dispose();
+    this.metalShardGeo.dispose();
+    this.metalShardMat.dispose();
+    this.glassShardGeo.dispose();
+    this.glassShardMat.dispose();
+    this.footprintGeo.dispose();
+    this.footprintMat.dispose();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
+    this.composer?.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
