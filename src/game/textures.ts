@@ -6,6 +6,10 @@ export interface GameTextureSet {
   terrainRoughness: THREE.CanvasTexture;
   snow: THREE.CanvasTexture;
   snowNormal: THREE.CanvasTexture;
+  sand: THREE.CanvasTexture;
+  sandNormal: THREE.CanvasTexture;
+  mud: THREE.CanvasTexture;
+  mudNormal: THREE.CanvasTexture;
   gravel: THREE.CanvasTexture;
   gravelNormal: THREE.CanvasTexture;
   bark: THREE.CanvasTexture;
@@ -39,6 +43,9 @@ export interface GameTextureSet {
   bootPrint: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   scorch: THREE.CanvasTexture;
+  uavPanel: THREE.CanvasTexture;
+  uavDesert: THREE.CanvasTexture;
+  mistPuff: THREE.CanvasTexture;
 }
 
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -700,12 +707,143 @@ export function createGameTextures(maxAnisotropy: number): GameTextureSet {
   scorch.wrapS = THREE.ClampToEdgeWrapping;
   scorch.wrapT = THREE.ClampToEdgeWrapping;
 
+  // 12b. Wind-rippled Sand & Normal Map
+  const [saCanvas, saCtx] = makeCanvas(512, 512);
+  const [saHeight, saHCtx] = makeCanvas(512, 512);
+  saCtx.fillStyle = '#c8b489';
+  saCtx.fillRect(0, 0, 512, 512);
+  saHCtx.fillStyle = '#808080';
+  saHCtx.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 3) {
+    const wave = Math.sin(y * 0.14) * 14 + Math.cos(y * 0.07) * 6;
+    saCtx.fillStyle = wave > 0 ? 'rgba(235,218,180,0.16)' : 'rgba(145,122,82,0.16)';
+    saCtx.fillRect(0, y, 512, 2);
+    const hv = Math.round(128 + wave * 1.9);
+    saHCtx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    saHCtx.fillRect(0, y, 512, 2);
+  }
+  for (let i = 0; i < 6500; i++) {
+    const sx = Math.random() * 512;
+    const sy = Math.random() * 512;
+    saCtx.fillStyle = Math.random() > 0.5 ? 'rgba(244,230,196,0.32)' : 'rgba(130,110,76,0.28)';
+    saCtx.fillRect(sx, sy, 2, 2);
+    const g = 100 + Math.floor(Math.random() * 60);
+    saHCtx.fillStyle = `rgb(${g},${g},${g})`;
+    saHCtx.fillRect(sx, sy, 2, 2);
+  }
+  const sand = finalizeTexture(saCanvas, maxAnisotropy, 26, 26, true);
+  const sandNormal = heightToNormalTexture(saHeight, 2.2, maxAnisotropy, 26, 26);
+
+  // 12c. Wet Mud / Churn Soil & Normal Map
+  const [muCanvas, muCtx] = makeCanvas(512, 512);
+  const [muHeight, muHCtx] = makeCanvas(512, 512);
+  muCtx.fillStyle = '#3b2e22';
+  muCtx.fillRect(0, 0, 512, 512);
+  muHCtx.fillStyle = '#808080';
+  muHCtx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 3800; i++) {
+    const mx = Math.random() * 512;
+    const my = Math.random() * 512;
+    const r = 2 + Math.random() * 7;
+    const puddle = Math.random() > 0.86;
+    muCtx.fillStyle = puddle
+      ? 'rgba(28,23,18,0.55)'
+      : Math.random() > 0.5
+      ? 'rgba(72,56,40,0.42)'
+      : 'rgba(42,32,23,0.48)';
+    muCtx.beginPath();
+    muCtx.ellipse(mx, my, r * 1.4, r, Math.random() * Math.PI, 0, Math.PI * 2);
+    muCtx.fill();
+    const hv = puddle ? 76 : Math.random() > 0.5 ? 168 : 96;
+    muHCtx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    muHCtx.beginPath();
+    muHCtx.arc(mx, my, r, 0, Math.PI * 2);
+    muHCtx.fill();
+  }
+  const mud = finalizeTexture(muCanvas, maxAnisotropy, 24, 24, true);
+  const mudNormal = heightToNormalTexture(muHeight, 3.0, maxAnisotropy, 24, 24);
+
+  // 13a. Stylized UAV Composite Panel & Rivets (Dark Tactical Slate)
+  const [uCanvas, uCtx] = makeCanvas(256, 256);
+  uCtx.fillStyle = '#2d3236';
+  uCtx.fillRect(0, 0, 256, 256);
+  for (let py = 0; py < 256; py += 64) {
+    for (let px = 0; px < 256; px += 64) {
+      const tone = 42 + ((px * 3 + py * 5) % 14);
+      uCtx.fillStyle = `rgb(${tone},${tone + 4},${tone + 8})`;
+      uCtx.fillRect(px + 1, py + 1, 62, 62);
+      uCtx.strokeStyle = 'rgba(12,14,16,0.75)';
+      uCtx.lineWidth = 2;
+      uCtx.strokeRect(px + 1, py + 1, 62, 62);
+      uCtx.fillStyle = 'rgba(130,140,148,0.4)';
+      for (const rx of [px + 6, px + 58]) {
+        for (const ry of [py + 6, py + 58]) {
+          uCtx.fillRect(rx, ry, 2, 2);
+        }
+      }
+    }
+  }
+  // Tactical warning stripe band
+  uCtx.fillStyle = 'rgba(166, 66, 44, 0.72)';
+  uCtx.fillRect(0, 114, 256, 14);
+  uCtx.fillStyle = 'rgba(210, 185, 110, 0.45)';
+  for (let sx = 0; sx < 256; sx += 28) {
+    uCtx.fillRect(sx, 114, 10, 14);
+  }
+  for (let i = 0; i < 900; i++) {
+    uCtx.fillStyle = Math.random() > 0.5 ? 'rgba(18,20,22,0.22)' : 'rgba(95,102,108,0.16)';
+    uCtx.fillRect(Math.random() * 256, Math.random() * 256, 2 + Math.random() * 6, 1.5);
+  }
+  const uavPanel = finalizeTexture(uCanvas, maxAnisotropy, 1, 1, true);
+
+  // 13b. Stylized UAV Arid / Ochre Camo Variant
+  const [udCanvas, udCtx] = makeCanvas(256, 256);
+  udCtx.fillStyle = '#9e8b67';
+  udCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 65; i++) {
+    udCtx.fillStyle = i % 2 === 0 ? 'rgba(124,104,70,0.46)' : 'rgba(176,158,120,0.38)';
+    udCtx.beginPath();
+    udCtx.ellipse(
+      Math.random() * 256,
+      Math.random() * 256,
+      16 + Math.random() * 34,
+      10 + Math.random() * 22,
+      Math.random() * Math.PI,
+      0,
+      Math.PI * 2
+    );
+    udCtx.fill();
+  }
+  udCtx.strokeStyle = 'rgba(48,40,28,0.48)';
+  udCtx.lineWidth = 2;
+  for (let g = 0; g < 256; g += 64) {
+    udCtx.strokeRect(g + 1, 1, 62, 254);
+    udCtx.strokeRect(1, g + 1, 254, 62);
+  }
+  const uavDesert = finalizeTexture(udCanvas, maxAnisotropy, 1, 1, true);
+
+  // 14. Soft Forest Ground Mist / Low Haze Sprite
+  const [msCanvas, msCtx] = makeCanvas(128, 128);
+  const msGrad = msCtx.createRadialGradient(64, 64, 8, 64, 64, 62);
+  msGrad.addColorStop(0, 'rgba(218, 228, 226, 0.34)');
+  msGrad.addColorStop(0.5, 'rgba(195, 210, 212, 0.16)');
+  msGrad.addColorStop(1, 'rgba(180, 198, 202, 0)');
+  msCtx.fillStyle = msGrad;
+  msCtx.fillRect(0, 0, 128, 128);
+  const mistPuff = finalizeTexture(msCanvas, 1, 1, 1, true);
+  mistPuff.wrapS = THREE.ClampToEdgeWrapping;
+  mistPuff.wrapT = THREE.ClampToEdgeWrapping;
+
   return {
     terrainDetail,
     terrainNormal,
     terrainRoughness,
     snow,
     snowNormal,
+    sand,
+    sandNormal,
+    mud,
+    mudNormal,
     gravel,
     gravelNormal,
     bark,
@@ -739,5 +877,8 @@ export function createGameTextures(maxAnisotropy: number): GameTextureSet {
     bootPrint,
     contactShadow,
     scorch,
+    uavPanel,
+    uavDesert,
+    mistPuff,
   };
 }

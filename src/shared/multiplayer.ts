@@ -1,4 +1,16 @@
-import type { MapBiomeId, PlayerLoadout, PlayerStance, PrimaryWeaponId, SecondaryWeaponId, WeaponSlot } from '../game/types.ts';
+import type {
+  BuildingDamageMark,
+  FlyingObjectStateCode,
+  MapBiomeId,
+  PhysicsPropState,
+  PlacedWorldObject,
+  PlayerLoadout,
+  PlayerStance,
+  PrimaryWeaponId,
+  SecondaryWeaponId,
+  TerrainModification,
+  WeaponSlot,
+} from '../game/types.ts';
 
 export const CLIENT_PROTOCOL_VERSION = '1.0.0';
 export const SERVER_PORT = 3000;
@@ -136,6 +148,15 @@ export interface CapturePointNetState {
   progress: number; // -100 (bravo) .. +100 (alpha)
 }
 
+export interface RoomFlyingObjectState {
+  id: string;
+  state: FlyingObjectStateCode;
+  hp: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface RoomSnapshot {
   id: string;
   name: string;
@@ -156,6 +177,13 @@ export interface RoomSnapshot {
   players: LobbyPlayerState[];
   doors: Record<string, boolean>;
   collectedPickups: string[];
+  placedObjects?: PlacedWorldObject[];
+  terrainMods?: TerrainModification[];
+  buildingDamages?: BuildingDamageMark[];
+  destroyedProps?: string[];
+  collectedWrecks?: string[];
+  physicsProps?: PhysicsPropState[];
+  flyingStates?: RoomFlyingObjectState[];
 }
 
 export interface RemotePlayerTransform {
@@ -298,6 +326,24 @@ export type ClientWsMessage =
       signalType: 'offer' | 'answer' | 'ice';
       payload: unknown;
     }
+  | { type: 'env_place_object'; obj: PlacedWorldObject }
+  | { type: 'env_move_object'; id: string; x: number; y: number; z: number; yaw: number }
+  | { type: 'env_remove_object'; id: string }
+  | { type: 'env_toggle_power'; id: string; poweredOn: boolean }
+  | { type: 'env_terrain_mod'; mod: TerrainModification }
+  | { type: 'env_building_damage'; mark: BuildingDamageMark }
+  | { type: 'env_prop_destroyed'; propId: string }
+  | { type: 'env_physics_prop_update'; prop: PhysicsPropState }
+  | {
+      type: 'env_flying_hit';
+      flyingId: string;
+      damage: number;
+      impactX: number;
+      impactY: number;
+      impactZ: number;
+    }
+  | { type: 'env_flying_collect'; wreckId: string }
+  | { type: 'env_reset_world' }
   | { type: 'ping'; t: number; rtt?: number };
 
 export type ServerWsMessage =
@@ -387,4 +433,32 @@ export type ServerWsMessage =
       signalType: 'offer' | 'answer' | 'ice';
       payload: unknown;
     }
+  | { type: 'env_object_placed'; obj: PlacedWorldObject; byCallsign: string }
+  | {
+      type: 'env_object_moved';
+      id: string;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      byCallsign: string;
+    }
+  | { type: 'env_object_removed'; id: string; byCallsign: string }
+  | { type: 'env_power_toggled'; id: string; poweredOn: boolean; byCallsign: string }
+  | { type: 'env_terrain_modded'; mod: TerrainModification; byCallsign: string }
+  | { type: 'env_building_damaged'; mark: BuildingDamageMark }
+  | { type: 'env_prop_destroyed_sync'; propId: string }
+  | { type: 'env_physics_prop_synced'; prop: PhysicsPropState }
+  | {
+      type: 'env_flying_synced';
+      flyingId: string;
+      state: FlyingObjectStateCode;
+      hp: number;
+      x: number;
+      y: number;
+      z: number;
+      byCallsign?: string;
+    }
+  | { type: 'env_flying_collected'; wreckId: string; byCallsign: string }
+  | { type: 'env_world_reset'; byCallsign: string }
   | { type: 'pong'; t: number; serverTime: number };

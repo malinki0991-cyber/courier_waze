@@ -12,12 +12,15 @@ import {
   Send,
   Shield,
   ShieldAlert,
+  Shovel,
   Skull,
   Truck,
   Users,
   Wifi,
+  Wrench,
 } from 'lucide-react';
-import { HudSnapshot } from '../game/types';
+import { PLACEABLE_CATALOG, SOIL_LABELS } from '../game/interactiveModels';
+import { HudSnapshot, PlaceableObjectType, SoilType } from '../game/types';
 import { ChatMessagePayload } from '../shared/multiplayer';
 import { MinimapCanvas } from './MinimapCanvas';
 
@@ -25,6 +28,8 @@ interface GameHUDProps {
   hud: HudSnapshot;
   onLockPointer: () => void;
   onSelectChoice?: (choiceId: string, optionId: string, label: string) => void;
+  onSelectBuildItem?: (type: PlaceableObjectType) => void;
+  onSelectShovelSoil?: (soil: SoilType) => void;
   chatOpen?: boolean;
   chatMessages?: ChatMessagePayload[];
   voiceEnabled?: boolean;
@@ -115,6 +120,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
   onLockPointer,
   onSelectChoice,
+  onSelectBuildItem,
+  onSelectShovelSoil,
   chatOpen = false,
   chatMessages = [],
   voiceEnabled = false,
@@ -638,6 +645,65 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
 
+        {hud.flyingObjects.length > 0 && (
+          <div className="w-full border border-white/14 bg-[#0b100d]/88 p-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium tracking-wider text-[#9aa596]">
+              <span className="flex items-center gap-1.5 text-[#ffd18c]">
+                <Navigation className="h-3.5 w-3.5 text-[#ffb347]" />
+                <span>ВОЗДУШНЫЕ ОБЪЕКТЫ ({hud.flyingObjects.length})</span>
+              </span>
+              <span className="font-mono-tabular text-[#8d9689]">ВЫС · ДИСТ</span>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {hud.flyingObjects.slice(0, 4).map((fo) => {
+                const hpPct = Math.max(0, Math.min(100, (fo.hp / Math.max(1, fo.maxHp)) * 100));
+                const stateTxt =
+                  fo.state === 'crashed'
+                    ? 'НА ЗЕМЛЕ [E]'
+                    : fo.state === 'falling'
+                    ? 'ПАДАЕТ'
+                    : fo.state === 'damaged'
+                    ? 'ПОВРЕЖДЁН'
+                    : 'ПАТРУЛЬ';
+                return (
+                  <div key={fo.id} className="flex flex-col gap-0.5 text-[10px] font-mono-tabular">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate font-semibold text-[#e6ebe4]">{fo.callsign}</span>
+                      <span
+                        className={
+                          fo.state === 'crashed'
+                            ? 'text-[#f2c94c]'
+                            : fo.state === 'falling'
+                            ? 'text-[#eb5757]'
+                            : fo.state === 'damaged'
+                            ? 'text-[#f2994a]'
+                            : 'text-[#9aa596]'
+                        }
+                      >
+                        {stateTxt} · {fo.altitude}м · {fo.distance}м
+                      </span>
+                    </div>
+                    <div className="h-1 w-full bg-white/10">
+                      <div
+                        className="h-full transition-all duration-150"
+                        style={{
+                          width: `${hpPct}%`,
+                          backgroundColor:
+                            fo.state === 'crashed'
+                              ? '#f2c94c'
+                              : hpPct < 45
+                              ? '#eb5757'
+                              : '#ffb347',
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {hud.isMultiplayer && hud.mpKillfeed && hud.mpKillfeed.length > 0 && (
           <div className="w-full border border-white/14 bg-[#0b100d]/88 p-2.5">
             <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium tracking-wider text-[#9aa596]">
@@ -945,8 +1011,85 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* BOTTOM RIGHT: Weapon, Consumables & UAV Telemetry Dock */}
+      {/* BOTTOM RIGHT: Weapon, Shovel/Builder Panels, Consumables & UAV Telemetry Dock */}
       <div className="absolute bottom-5 right-5 flex flex-col items-end gap-2">
+        {hud.carryingItemLabel && (
+          <div className="border border-[#56ccf2]/55 bg-[#0b100d]/92 px-3 py-1 font-mono-tabular text-[11px] text-[#8fe0ff]">
+            В РУКАХ: {hud.carryingItemLabel} · [ЛКМ] Поставить/Бросить · [R] Поворот · [F] Отпустить
+          </div>
+        )}
+
+        {hud.cameraMode === 'fps' && hud.weaponSlot === 'shovel' && (
+          <div className="pointer-events-auto w-[370px] border border-[#d9a441]/45 bg-[#0b100d]/92 p-2.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#f2c94c]">
+              <span className="flex items-center gap-1.5">
+                <Shovel className="h-3.5 w-3.5" />
+                ЛОПАТА · ИЗМЕНЕНИЕ ГРУНТА
+              </span>
+              <span className="font-mono-tabular text-[10px] text-[#cfd6cc]">
+                R={hud.shovelRadius.toFixed(1)}м · Правок: {hud.terrainEditsCount}
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-4 gap-1">
+              {(['dirt', 'sand', 'snow', 'mud'] as SoilType[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => onSelectShovelSoil?.(s)}
+                  className={`border px-1.5 py-1 text-[10px] font-medium cursor-pointer ${
+                    hud.shovelSoil === s
+                      ? 'border-[#7be495] bg-[#1b2f21] text-white'
+                      : 'border-white/15 bg-[#131a15] text-[#9aa596] hover:text-white'
+                  }`}
+                >
+                  {SOIL_LABELS[s]}
+                </button>
+              ))}
+            </div>
+            <div className="mt-1.5 font-mono-tabular text-[10px] text-[#9aa596]">
+              [ЛКМ] Выкопать · [ПКМ] Подсыпать · [X] Грунт · [B] Радиус
+            </div>
+          </div>
+        )}
+
+        {hud.cameraMode === 'fps' && hud.weaponSlot === 'builder' && (
+          <div className="pointer-events-auto w-[410px] border border-[#7be495]/45 bg-[#0b100d]/92 p-2.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#7be495]">
+              <span className="flex items-center gap-1.5">
+                <Wrench className="h-3.5 w-3.5" />
+                СТРОИТЕЛЬСТВО ЛАГЕРЯ ({hud.placedObjectsCount})
+              </span>
+              <span
+                className={`font-mono-tabular text-[10px] ${
+                  hud.buildValid ? 'text-[#7be495]' : 'text-[#eb5757]'
+                }`}
+              >
+                {hud.buildRotationDeg}° · {hud.buildValid ? 'МЕСТО СВОБОДНО' : 'СЛИШКОМ БЛИЗКО'}
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-4 gap-1 max-h-28 overflow-y-auto pr-0.5">
+              {PLACEABLE_CATALOG.map((item) => (
+                <button
+                  key={item.type}
+                  type="button"
+                  onClick={() => onSelectBuildItem?.(item.type)}
+                  className={`truncate border px-1.5 py-1 text-left text-[10px] cursor-pointer ${
+                    hud.buildItem === item.type
+                      ? 'border-[#d9a441] bg-[#241f12] text-[#f6dc8d] font-semibold'
+                      : 'border-white/12 bg-[#131a15] text-[#adb5a9] hover:text-white'
+                  }`}
+                  title={item.label}
+                >
+                  {item.shortLabel}
+                </button>
+              ))}
+            </div>
+            <div className="mt-1.5 font-mono-tabular text-[10px] text-[#9aa596]">
+              [ЛКМ] Поставить · [R/ПКМ] Поворот · [Колесо/X] Выбор · [E] Свет · [F] Перенос · [U] Убрать
+            </div>
+          </div>
+        )}
+
         <div className="flex items-stretch gap-2">
           <div className="relative flex items-center gap-4 border border-white/14 bg-[#0b100d]/88 px-4 py-2.5">
             <div>
@@ -954,44 +1097,61 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <span className={hud.weaponSlot === 'rifle' ? 'text-[#d9a441]' : ''}>[1]</span>
                 <span className={hud.weaponSlot === 'pistol' ? 'text-[#d9a441]' : ''}>[2]</span>
                 <span className={hud.weaponSlot === 'tablet' ? 'text-[#d9a441]' : ''}>[3]</span>
-                <span className="border border-white/15 px-1 text-[#cfd6cc]">
-                  [B] {hud.fireMode === 'auto' ? 'АВТО' : 'ОДИН'}
-                </span>
-                <span className="text-[#9aa596]">{hud.opticName}</span>
+                <span className={hud.weaponSlot === 'shovel' ? 'text-[#d9a441]' : ''}>[4]</span>
+                <span className={hud.weaponSlot === 'builder' ? 'text-[#d9a441]' : ''}>[5]</span>
+                {hud.weaponSlot === 'rifle' && (
+                  <span className="border border-white/15 px-1 text-[#cfd6cc]">
+                    [B] {hud.fireMode === 'auto' ? 'АВТО' : 'ОДИН'}
+                  </span>
+                )}
+                {(hud.weaponSlot === 'rifle' || hud.weaponSlot === 'pistol') && (
+                  <span className="text-[#9aa596]">{hud.opticName}</span>
+                )}
               </div>
               <div className="mt-0.5 font-display text-lg font-semibold tracking-wide text-white">
                 {hud.weaponSlot === 'rifle'
                   ? hud.primaryWeaponName
                   : hud.weaponSlot === 'pistol'
                   ? hud.secondaryWeaponName
+                  : hud.weaponSlot === 'shovel'
+                  ? `ЛОПАТА (${SOIL_LABELS[hud.shovelSoil].toUpperCase()})`
+                  : hud.weaponSlot === 'builder'
+                  ? PLACEABLE_CATALOG.find((p) => p.type === hud.buildItem)?.shortLabel.toUpperCase() ?? 'СТРОЙКА'
                   : 'ПУЛЬТ БПЛА'}
               </div>
             </div>
 
-            {hud.weaponSlot !== 'tablet' && (
-              <div className="border-l border-white/12 pl-4 font-mono-tabular">
-                {hud.isReloading ? (
-                  <span className="text-xs font-semibold tracking-wider text-[#d9a441]">
-                    ПЕРЕЗАРЯДКА...
-                  </span>
-                ) : (
-                  <div className="flex items-baseline gap-1.5">
-                    <span
-                      className={`text-3xl font-bold leading-none ${
-                        hud.magAmmo <= 5 ? 'text-[#eb5757]' : 'text-white'
-                      }`}
-                    >
-                      {hud.magAmmo}
+            {hud.weaponSlot !== 'tablet' &&
+              hud.weaponSlot !== 'shovel' &&
+              hud.weaponSlot !== 'builder' && (
+                <div className="border-l border-white/12 pl-4 font-mono-tabular">
+                  {hud.isReloading ? (
+                    <span className="text-xs font-semibold tracking-wider text-[#d9a441]">
+                      ПЕРЕЗАРЯДКА...
                     </span>
-                    <span className="text-xs text-[#8d9689]">/ {hud.reserveAmmo}</span>
-                  </div>
-                )}
-              </div>
-            )}
+                  ) : (
+                    <div className="flex items-baseline gap-1.5">
+                      <span
+                        className={`text-3xl font-bold leading-none ${
+                          hud.magAmmo <= 5 ? 'text-[#eb5757]' : 'text-white'
+                        }`}
+                      >
+                        {hud.magAmmo}
+                      </span>
+                      <span className="text-xs text-[#8d9689]">/ {hud.reserveAmmo}</span>
+                    </div>
+                  )}
+                </div>
+              )}
 
             <div className="border-l border-white/12 pl-4 font-mono-tabular text-[11px]">
               <div className="text-[#cfd6cc]">[V] Гран: {hud.grenades}</div>
               <div className="text-[#8db98d]">[H] Аптеч: {hud.medkits}</div>
+              {(hud.placedObjectsCount > 0 || hud.cratersCount > 0) && (
+                <div className="text-[#9aa596] text-[10px]">
+                  Объ:{hud.placedObjectsCount} · Вор:{hud.cratersCount}
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -2,11 +2,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { WebSocket } from 'ws';
 import type {
+  BuildingDamageMark,
   MapBiomeId,
+  PhysicsPropKind,
+  PhysicsPropState,
+  PlaceableObjectType,
+  PlacedWorldObject,
   PlayerLoadout,
   PlayerStance,
   PrimaryWeaponId,
   SecondaryWeaponId,
+  SoilType,
+  TerrainModification,
   WeaponSlot,
 } from '../src/game/types.ts';
 import {
@@ -33,6 +40,7 @@ import {
   type MultiplayerModeId,
   type OnlineDirectoryPlayer,
   type RemoteAnimMode,
+  type RoomFlyingObjectState,
   type RoomSnapshot,
   type ServerListItem,
   type ServerWsMessage,
@@ -63,7 +71,30 @@ const VALID_MODES = new Set<MultiplayerModeId>([
 
 const VALID_STANCES = new Set<PlayerStance>(['stand', 'crouch', 'prone']);
 const VALID_ANIMS = new Set<RemoteAnimMode>(['idle', 'walk', 'run', 'crouch', 'downed']);
-const VALID_SLOTS = new Set<WeaponSlot>(['rifle', 'pistol', 'tablet']);
+const VALID_SLOTS = new Set<WeaponSlot>(['rifle', 'pistol', 'tablet', 'shovel', 'builder']);
+const VALID_PLACEABLE_TYPES = new Set<PlaceableObjectType>([
+  'street_light',
+  'portable_lamp',
+  'tent',
+  'crate',
+  'table',
+  'chair',
+  'bench',
+  'container',
+  'cover_sandbags',
+  'generator',
+  'radio_station',
+  'watchtower_shelter',
+  'campfire',
+]);
+const VALID_SOILS = new Set<SoilType>(['dirt', 'sand', 'snow', 'mud']);
+const VALID_PROP_KINDS = new Set<PhysicsPropKind>([
+  'fuel_can',
+  'ammo_case',
+  'portable_radio',
+  'tool_box',
+  'lantern_prop',
+]);
 
 const DEFAULT_LOADOUT: PlayerLoadout = {
   name: 'Штатный штурмовик',
@@ -156,7 +187,29 @@ interface ServerRoom {
   playerIds: string[];
   doors: Record<string, boolean>;
   collectedPickups: Map<string, number>;
+  placedObjects: PlacedWorldObject[];
+  terrainMods: TerrainModification[];
+  buildingDamages: BuildingDamageMark[];
+  destroyedProps: Set<string>;
+  collectedWrecks: Set<string>;
+  physicsProps: Map<string, PhysicsPropState>;
+  flyingStates: Map<string, RoomFlyingObjectState>;
   lastTickAt: number;
+}
+
+const DEFAULT_FLYING_INITIAL_HP: Record<string, number> = {
+  'fly-geran-1': 100,
+  'fly-geran-2': 100,
+  'fly-recon-1': 85,
+  'fly-cargo-1': 120,
+};
+
+function createDefaultFlyingStatesMap(): Map<string, RoomFlyingObjectState> {
+  const map = new Map<string, RoomFlyingObjectState>();
+  for (const [id, hp] of Object.entries(DEFAULT_FLYING_INITIAL_HP)) {
+    map.set(id, { id, state: 'patrol', hp, x: 0, y: 24, z: 0 });
+  }
+  return map;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -678,6 +731,39 @@ export class RoomManager {
       case 'webrtc_signal':
         this.handleWebRtcSignal(player, msg);
         break;
+      case 'env_place_object':
+        this.handleEnvPlaceObject(player, msg.obj);
+        break;
+      case 'env_move_object':
+        this.handleEnvMoveObject(player, msg);
+        break;
+      case 'env_remove_object':
+        this.handleEnvRemoveObject(player, msg.id);
+        break;
+      case 'env_toggle_power':
+        this.handleEnvTogglePower(player, msg.id, Boolean(msg.poweredOn));
+        break;
+      case 'env_terrain_mod':
+        this.handleEnvTerrainMod(player, msg.mod);
+        break;
+      case 'env_building_damage':
+        this.handleEnvBuildingDamage(player, msg.mark);
+        break;
+      case 'env_prop_destroyed':
+        this.handleEnvPropDestroyed(player, msg.propId);
+        break;
+      case 'env_physics_prop_update':
+        this.handleEnvPhysicsProp(player, msg.prop);
+        break;
+      case 'env_flying_hit':
+        this.handleEnvFlyingHit(player, msg);
+        break;
+      case 'env_flying_collect':
+        this.handleEnvFlyingCollect(player, msg.wreckId);
+        break;
+      case 'env_reset_world':
+        this.handleEnvResetWorld(player);
+        break;
     }
   }
 
@@ -879,6 +965,13 @@ export class RoomManager {
       playerIds: [player.id],
       doors: {},
       collectedPickups: new Map(),
+      placedObjects: [],
+      terrainMods: [],
+      buildingDamages: [],
+      destroyedProps: new Set(),
+      collectedWrecks: new Set(),
+      physicsProps: new Map(),
+      flyingStates: createDefaultFlyingStatesMap(),
       lastTickAt: Date.now(),
     };
 
@@ -1090,6 +1183,7 @@ export class RoomManager {
     room.capturePoints = buildCapturePoints(room.mode);
     room.doors = {};
     room.collectedPickups.clear();
+    room.flyingStates = createDefaultFlyingStatesMap();
 
     const roomSnapshot = this.serializeRoom(room);
     room.playerIds.forEach((pid, idx) => {
@@ -1328,6 +1422,280 @@ export class RoomManager {
       type: 'pickup_updated',
       pickupId,
       collected: true,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleEnvPlaceObject(player: ServerPlayer, raw: PlacedWorldObject): void {
+    if (!player.roomId || !player.alive || !raw || typeof raw !== 'object') return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    if (!VALID_PLACEABLE_TYPES.has(raw.type)) return;
+    const id = sanitizeText(raw.id, 48);
+    if (!id) return;
+    const obj: PlacedWorldObject = {
+      id,
+      type: raw.type,
+      x: Number(clamp(Number(raw.x) || 0, -162, 162).toFixed(2)),
+      y: Number(clamp(Number(raw.y) || 0, -12, 48).toFixed(2)),
+      z: Number(clamp(Number(raw.z) || 0, -162, 162).toFixed(2)),
+      yaw: Number((Number(raw.yaw) || 0).toFixed(3)),
+      poweredOn: Boolean(raw.poweredOn),
+      ownerId: player.id,
+      ownerCallsign: player.callsign,
+    };
+    const idx = room.placedObjects.findIndex((o) => o.id === obj.id);
+    if (idx >= 0) {
+      room.placedObjects[idx] = obj;
+    } else {
+      if (room.placedObjects.length >= 60) room.placedObjects.shift();
+      room.placedObjects.push(obj);
+    }
+    this.broadcastToRoom(room, {
+      type: 'env_object_placed',
+      obj,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleEnvMoveObject(
+    player: ServerPlayer,
+    msg: Extract<ClientWsMessage, { type: 'env_move_object' }>
+  ): void {
+    if (!player.roomId || !player.alive) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const id = sanitizeText(msg.id, 48);
+    const target = room.placedObjects.find((o) => o.id === id);
+    if (!target) return;
+    target.x = Number(clamp(Number(msg.x) || 0, -162, 162).toFixed(2));
+    target.y = Number(clamp(Number(msg.y) || 0, -12, 48).toFixed(2));
+    target.z = Number(clamp(Number(msg.z) || 0, -162, 162).toFixed(2));
+    target.yaw = Number((Number(msg.yaw) || 0).toFixed(3));
+    this.broadcastToRoom(room, {
+      type: 'env_object_moved',
+      id,
+      x: target.x,
+      y: target.y,
+      z: target.z,
+      yaw: target.yaw,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleEnvRemoveObject(player: ServerPlayer, rawId: string): void {
+    if (!player.roomId || !player.alive) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const id = sanitizeText(rawId, 48);
+    const idx = room.placedObjects.findIndex((o) => o.id === id);
+    if (idx < 0) return;
+    room.placedObjects.splice(idx, 1);
+    this.broadcastToRoom(room, {
+      type: 'env_object_removed',
+      id,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleEnvTogglePower(player: ServerPlayer, rawId: string, poweredOn: boolean): void {
+    if (!player.roomId || !player.alive) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const id = sanitizeText(rawId, 48);
+    const target = room.placedObjects.find((o) => o.id === id);
+    if (!target) return;
+    target.poweredOn = poweredOn;
+    this.broadcastToRoom(room, {
+      type: 'env_power_toggled',
+      id,
+      poweredOn,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleEnvTerrainMod(player: ServerPlayer, raw: TerrainModification): void {
+    if (!player.roomId || !player.alive || !raw || typeof raw !== 'object') return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const id = sanitizeText(raw.id, 48);
+    if (!id) return;
+    const op =
+      raw.op === 'dig' || raw.op === 'fill' || raw.op === 'crater' || raw.op === 'paint'
+        ? raw.op
+        : 'dig';
+    const soil: SoilType = VALID_SOILS.has(raw.soil) ? raw.soil : 'dirt';
+    const mod: TerrainModification = {
+      id,
+      op,
+      x: Number(clamp(Number(raw.x) || 0, -162, 162).toFixed(2)),
+      z: Number(clamp(Number(raw.z) || 0, -162, 162).toFixed(2)),
+      radius: Number(clamp(Number(raw.radius) || 1.5, 0.7, 5.5).toFixed(2)),
+      depth: Number(clamp(Number(raw.depth) || 0.4, 0, 1.8).toFixed(2)),
+      soil,
+      scorch: typeof raw.scorch === 'number' ? Number(clamp(raw.scorch, 0, 1).toFixed(2)) : undefined,
+    };
+    if (room.terrainMods.some((existing) => existing.id === id)) return;
+    if (room.terrainMods.length >= 100) room.terrainMods.shift();
+    room.terrainMods.push(mod);
+    this.broadcastToRoomExcept(room, player.id, {
+      type: 'env_terrain_modded',
+      mod,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleEnvBuildingDamage(player: ServerPlayer, raw: BuildingDamageMark): void {
+    if (!player.roomId || !raw || typeof raw !== 'object') return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const id = sanitizeText(raw.id, 48);
+    if (!id) return;
+    const mark: BuildingDamageMark = {
+      id,
+      x: Number(clamp(Number(raw.x) || 0, -162, 162).toFixed(2)),
+      y: Number(clamp(Number(raw.y) || 0, -8, 42).toFixed(2)),
+      z: Number(clamp(Number(raw.z) || 0, -162, 162).toFixed(2)),
+      nx: Number(clamp(Number(raw.nx) || 0, -1, 1).toFixed(2)),
+      ny: Number(clamp(Number(raw.ny) || 0, -1, 1).toFixed(2)),
+      nz: Number(clamp(Number(raw.nz) || 1, -1, 1).toFixed(2)),
+      radius: Number(clamp(Number(raw.radius) || 1.4, 0.5, 3.8).toFixed(2)),
+      intensity: Number(clamp(Number(raw.intensity) || 0.85, 0.2, 1).toFixed(2)),
+    };
+    if (room.buildingDamages.some((existing) => existing.id === id)) return;
+    if (room.buildingDamages.length >= 60) room.buildingDamages.shift();
+    room.buildingDamages.push(mark);
+    this.broadcastToRoomExcept(room, player.id, {
+      type: 'env_building_damaged',
+      mark,
+    });
+  }
+
+  private handleEnvPropDestroyed(player: ServerPlayer, rawPropId: string): void {
+    if (!player.roomId) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const propId = sanitizeText(rawPropId, 64);
+    if (!propId || room.destroyedProps.has(propId)) return;
+    if (room.destroyedProps.size < 120) room.destroyedProps.add(propId);
+    this.broadcastToRoomExcept(room, player.id, {
+      type: 'env_prop_destroyed_sync',
+      propId,
+    });
+  }
+
+  private handleEnvPhysicsProp(player: ServerPlayer, raw: PhysicsPropState): void {
+    if (!player.roomId || !raw || typeof raw !== 'object') return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const id = sanitizeText(raw.id, 48);
+    if (!id || !VALID_PROP_KINDS.has(raw.kind)) return;
+    const prop: PhysicsPropState = {
+      id,
+      kind: raw.kind,
+      x: Number(clamp(Number(raw.x) || 0, -162, 162).toFixed(2)),
+      y: Number(clamp(Number(raw.y) || 0, -12, 48).toFixed(2)),
+      z: Number(clamp(Number(raw.z) || 0, -162, 162).toFixed(2)),
+      vx: Number(clamp(Number(raw.vx) || 0, -35, 35).toFixed(2)),
+      vy: Number(clamp(Number(raw.vy) || 0, -35, 35).toFixed(2)),
+      vz: Number(clamp(Number(raw.vz) || 0, -35, 35).toFixed(2)),
+      yaw: Number((Number(raw.yaw) || 0).toFixed(2)),
+      lit: typeof raw.lit === 'boolean' ? raw.lit : undefined,
+    };
+    room.physicsProps.set(id, prop);
+    this.broadcastToRoomExcept(room, player.id, {
+      type: 'env_physics_prop_synced',
+      prop,
+    });
+  }
+
+  private handleEnvFlyingHit(
+    player: ServerPlayer,
+    msg: Extract<ClientWsMessage, { type: 'env_flying_hit' }>
+  ): void {
+    if (!player.roomId) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const flyingId = sanitizeText(msg.flyingId, 48);
+    if (!flyingId) return;
+    const dmg = clamp(Number(msg.damage) || 25, 1, 200);
+    const maxHp = DEFAULT_FLYING_INITIAL_HP[flyingId] ?? 100;
+    const prev = room.flyingStates.get(flyingId) ?? {
+      id: flyingId,
+      state: 'patrol' as const,
+      hp: maxHp,
+      x: 0,
+      y: 24,
+      z: 0,
+    };
+    if (prev.state === 'collected' || prev.state === 'crashed') return;
+
+    const nextHp = Math.max(0, prev.hp - dmg);
+    const nextState: RoomFlyingObjectState['state'] =
+      nextHp <= 0
+        ? 'falling'
+        : nextHp < maxHp * 0.72 || prev.state === 'damaged'
+        ? 'damaged'
+        : 'patrol';
+    const nx = Number(clamp(Number(msg.impactX) || 0, -165, 165).toFixed(2));
+    const ny = Number(clamp(Number(msg.impactY) || 0, -10, 90).toFixed(2));
+    const nz = Number(clamp(Number(msg.impactZ) || 0, -165, 165).toFixed(2));
+
+    room.flyingStates.set(flyingId, {
+      id: flyingId,
+      state: nextState,
+      hp: nextHp,
+      x: nx,
+      y: ny,
+      z: nz,
+    });
+
+    this.broadcastToRoom(room, {
+      type: 'env_flying_synced',
+      flyingId,
+      state: nextState,
+      hp: nextHp,
+      x: nx,
+      y: ny,
+      z: nz,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleEnvFlyingCollect(player: ServerPlayer, rawWreckId: string): void {
+    if (!player.roomId) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room || room.status !== 'in_game') return;
+    const wreckId = sanitizeText(rawWreckId, 64);
+    if (!wreckId || room.collectedWrecks.has(wreckId)) return;
+    if (room.collectedWrecks.size < 60) room.collectedWrecks.add(wreckId);
+    const existing = room.flyingStates.get(wreckId);
+    if (existing) {
+      existing.state = 'collected';
+      existing.hp = 0;
+    }
+    player.score += 40;
+    this.broadcastToRoom(room, {
+      type: 'env_flying_collected',
+      wreckId,
+      byCallsign: player.callsign,
+    });
+  }
+
+  private handleEnvResetWorld(player: ServerPlayer): void {
+    if (!player.roomId) return;
+    const room = this.rooms.get(player.roomId);
+    if (!room) return;
+    if (room.hostId !== player.id) return;
+    room.placedObjects = [];
+    room.terrainMods = [];
+    room.buildingDamages = [];
+    room.destroyedProps.clear();
+    room.collectedWrecks.clear();
+    room.physicsProps.clear();
+    room.flyingStates = createDefaultFlyingStatesMap();
+    this.broadcastToRoom(room, {
+      type: 'env_world_reset',
       byCallsign: player.callsign,
     });
   }
@@ -1644,6 +2012,13 @@ export class RoomManager {
       players,
       doors: { ...room.doors },
       collectedPickups: Array.from(room.collectedPickups.keys()),
+      placedObjects: room.placedObjects.slice(-40),
+      terrainMods: room.terrainMods.slice(-50),
+      buildingDamages: room.buildingDamages.slice(-30),
+      destroyedProps: Array.from(room.destroyedProps).slice(-60),
+      collectedWrecks: Array.from(room.collectedWrecks).slice(-40),
+      physicsProps: Array.from(room.physicsProps.values()).slice(-25),
+      flyingStates: Array.from(room.flyingStates.values()),
     };
   }
 

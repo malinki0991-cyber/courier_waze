@@ -49,8 +49,100 @@ export type GadgetId = 'recon_drone' | 'fpv_drone' | 'rangefinder' | 'field_medk
 export type VehicleKind = 'suv' | 'truck' | 'apc' | 'civilian' | 'atv' | 'heli';
 
 export type PlayerStance = 'stand' | 'crouch' | 'prone';
-export type WeaponSlot = 'rifle' | 'pistol' | 'tablet';
+export type WeaponSlot = 'rifle' | 'pistol' | 'tablet' | 'shovel' | 'builder';
 export type FireMode = 'auto' | 'single';
+
+export type SoilType = 'dirt' | 'sand' | 'snow' | 'mud';
+
+export type PlaceableObjectType =
+  | 'street_light'
+  | 'portable_lamp'
+  | 'tent'
+  | 'crate'
+  | 'table'
+  | 'chair'
+  | 'bench'
+  | 'container'
+  | 'cover_sandbags'
+  | 'generator'
+  | 'radio_station'
+  | 'watchtower_shelter'
+  | 'campfire';
+
+export type FlyingObjectKind = 'geran' | 'recon_wing' | 'cargo_glider';
+export type FlyingObjectVariant = 'night_slate' | 'desert_ochre' | 'olive_tactical';
+export type FlyingObjectStateCode = 'patrol' | 'damaged' | 'falling' | 'crashed' | 'collected';
+
+export interface FlyingObjectStatus {
+  id: string;
+  callsign: string;
+  kind: FlyingObjectKind;
+  variant?: FlyingObjectVariant;
+  state: FlyingObjectStateCode;
+  hp: number;
+  maxHp: number;
+  altitude: number;
+  speedKmh: number;
+  distance: number;
+  bearingDeg: number;
+  x: number;
+  z: number;
+}
+
+export type PhysicsPropKind =
+  | 'fuel_can'
+  | 'ammo_case'
+  | 'portable_radio'
+  | 'tool_box'
+  | 'lantern_prop';
+
+export interface PlacedWorldObject {
+  id: string;
+  type: PlaceableObjectType;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  poweredOn: boolean;
+  ownerId?: string;
+  ownerCallsign?: string;
+}
+
+export interface TerrainModification {
+  id: string;
+  op: 'dig' | 'fill' | 'crater' | 'paint';
+  x: number;
+  z: number;
+  radius: number;
+  depth: number;
+  soil: SoilType;
+  scorch?: number;
+}
+
+export interface BuildingDamageMark {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  radius: number;
+  intensity: number;
+}
+
+export interface PhysicsPropState {
+  id: string;
+  kind: PhysicsPropKind;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  lit?: boolean;
+}
 
 export type SquadCommandType =
   | 'follow'
@@ -166,7 +258,11 @@ export interface MapMarker {
     | 'convoy'
     | 'event'
     | 'mp_ally'
-    | 'mp_enemy';
+    | 'mp_enemy'
+    | 'flying_object'
+    | 'wreckage'
+    | 'camp_object'
+    | 'crater';
   x: number;
   z: number;
   label?: string;
@@ -345,6 +441,16 @@ export interface HudSnapshot {
   mpPlayers?: LobbyPlayerState[];
   mpKillfeed?: KillFeedEntry[];
   mpChatMessages?: ChatMessagePayload[];
+  shovelSoil: SoilType;
+  shovelRadius: number;
+  buildItem: PlaceableObjectType;
+  buildRotationDeg: number;
+  buildValid: boolean;
+  carryingItemLabel: string | null;
+  flyingObjects: FlyingObjectStatus[];
+  placedObjectsCount: number;
+  cratersCount: number;
+  terrainEditsCount: number;
 }
 
 export interface MissionStage {

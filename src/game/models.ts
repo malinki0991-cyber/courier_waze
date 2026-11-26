@@ -5,7 +5,11 @@ import { GameTextureSet } from './textures';
 import {
   distanceToRiver,
   distanceToRoad,
+  distanceToSideTrack,
   getBuildingFootprints,
+  getForestBeltInfoAt,
+  getPondProximityAt,
+  getPondsForMap,
   groundHeightAt,
   hasHarborWater,
   hasRiverOnMap,
@@ -282,6 +286,8 @@ export interface FirstPersonRig {
   pistolGroup: THREE.Group;
   pistolSlide: THREE.Mesh;
   tabletGroup: THREE.Group;
+  shovelGroup: THREE.Group;
+  builderGroup: THREE.Group;
   grenadeGroup: THREE.Group;
   medkitGroup: THREE.Group;
   muzzleFlash: THREE.Group;
@@ -762,6 +768,103 @@ export function createFirstPersonRig(
   muzzleLight.position.set(0.21, -0.2, -1.0);
   root.add(muzzleLight);
 
+  // 3B. TACTICAL SAPPER SHOVEL VIEWMODEL
+  const shovelGroup = new THREE.Group();
+  const sArmL = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.38, 10), sleeveMat);
+  sArmL.position.set(-0.2, -0.15, -0.18);
+  sArmL.rotation.set(Math.PI / 2 + 0.25, 0, -0.35);
+  const sArmR = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.36, 10), sleeveMat);
+  sArmR.position.set(0.16, -0.17, -0.1);
+  sArmR.rotation.set(Math.PI / 2 + 0.2, 0, 0.24);
+  const sHandL = buildGlovedHand(0.064, 1.15);
+  sHandL.position.set(-0.04, -0.06, -0.34);
+  const sHandR = buildGlovedHand(0.064, 1.18);
+  sHandR.position.set(0.04, -0.12, -0.2);
+
+  const shaftMat = new THREE.MeshStandardMaterial({
+    map: textures.wood,
+    color: 0x6f4f32,
+    roughness: 0.72,
+  });
+  const shovelAssembly = new THREE.Group();
+  const sShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.78, 10), shaftMat);
+  sShaft.rotation.x = Math.PI / 2 - 0.16;
+  sShaft.position.set(0, -0.04, -0.44);
+  const sCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.023, 0.021, 0.11, 10), gunAnodized);
+  sCollar.rotation.x = Math.PI / 2 - 0.16;
+  sCollar.position.set(0, -0.01, -0.68);
+  const sRivet1 = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.048, 6), gunSteel);
+  sRivet1.rotation.z = Math.PI / 2;
+  sRivet1.position.set(0, -0.01, -0.66);
+  const sHandleBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.022, 0.022), polymerMat);
+  sHandleBar.position.set(0, -0.095, -0.08);
+  const sHandleArmL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.018, 0.06), gunSteel);
+  sHandleArmL.position.set(-0.045, -0.088, -0.105);
+  const sHandleArmR = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.018, 0.06), gunSteel);
+  sHandleArmR.position.set(0.045, -0.088, -0.105);
+
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(-0.095, 0.11);
+  bladeShape.lineTo(0.095, 0.11);
+  bladeShape.lineTo(0.088, -0.06);
+  bladeShape.lineTo(0.0, -0.175);
+  bladeShape.lineTo(-0.088, -0.06);
+  bladeShape.closePath();
+  const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, {
+    depth: 0.008,
+    bevelEnabled: true,
+    bevelSegments: 2,
+    steps: 1,
+    bevelSize: 0.002,
+    bevelThickness: 0.002,
+  });
+  const sBladeMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4145,
+    map: textures.rustedMetal,
+    roughness: 0.42,
+    metalness: 0.82,
+  });
+  const sBlade = new THREE.Mesh(bladeGeo, sBladeMat);
+  sBlade.position.set(0, 0.025, -0.82);
+  sBlade.rotation.x = Math.PI / 2 - 0.12;
+  const sBladeRib = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.022, 0.14), gunSteel);
+  sBladeRib.position.set(0, 0.028, -0.78);
+  sBladeRib.rotation.x = -0.12;
+  shovelAssembly.add(sShaft, sCollar, sRivet1, sHandleBar, sHandleArmL, sHandleArmR, sBlade, sBladeRib);
+  shovelGroup.add(sArmL, sArmR, sHandL, sHandR, shovelAssembly);
+  shovelGroup.position.set(0.18, -0.16, -0.04);
+  shovelGroup.visible = false;
+  root.add(shovelGroup);
+
+  // 3C. ENGINEERING CONSTRUCTOR / LASER DESIGNATOR VIEWMODEL
+  const builderGroup = new THREE.Group();
+  const bArmL = new THREE.Mesh(new THREE.BoxGeometry(0.074, 0.074, 0.34), sleeveMat);
+  bArmL.position.set(-0.18, -0.16, -0.14);
+  bArmL.rotation.set(0.28, -0.28, 0);
+  const bHandR = buildGlovedHand(0.062, 1.15);
+  bHandR.position.set(0.16, -0.11, -0.22);
+  const bChassis = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.045), tanAccent);
+  bChassis.position.set(0.02, -0.05, -0.34);
+  bChassis.rotation.x = -0.38;
+  const bScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.17, 0.095),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 1.35, 0.8), toneMapped: false })
+  );
+  bScreen.position.set(0.02, -0.042, -0.315);
+  bScreen.rotation.x = -0.38;
+  const bEmitter = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.02, 0.09, 10), gunSteel);
+  bEmitter.rotation.x = Math.PI / 2;
+  bEmitter.position.set(0.11, -0.01, -0.39);
+  const bEmitterGlow = new THREE.Mesh(
+    new THREE.SphereGeometry(0.012, 8, 8),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 2.4, 1.2), toneMapped: false })
+  );
+  bEmitterGlow.position.set(0.11, -0.01, -0.435);
+  builderGroup.add(bArmL, bHandR, bChassis, bScreen, bEmitter, bEmitterGlow);
+  builderGroup.position.set(0.02, -0.08, -0.05);
+  builderGroup.visible = false;
+  root.add(builderGroup);
+
   return {
     root,
     rifleGroup,
@@ -771,6 +874,8 @@ export function createFirstPersonRig(
     pistolGroup,
     pistolSlide,
     tabletGroup,
+    shovelGroup,
+    builderGroup,
     grenadeGroup,
     medkitGroup,
     muzzleFlash,
@@ -1445,7 +1550,11 @@ export function buildMapEnvironment(
   jammerNodes: Map<string, THREE.Group>;
   evacFlarePos: THREE.Vector3;
   wreckPositions: THREE.Vector3[];
-  windUniforms: { uTime: { value: number }; uWind: { value: number } };
+  windUniforms: {
+    uTime: { value: number };
+    uWind: { value: number };
+    uInteractors: { value: THREE.Vector4[] };
+  };
   lodObjects: THREE.LOD[];
 } {
   const worldGroup = new THREE.Group();
@@ -1668,9 +1777,14 @@ export function buildMapEnvironment(
     }
   }
 
+  const uInteractors: THREE.Vector4[] = [];
+  for (let i = 0; i < 8; i++) {
+    uInteractors.push(new THREE.Vector4(9999, 0, 9999, 0));
+  }
   const windUniforms = {
     uTime: { value: 0 },
     uWind: { value: 1.0 },
+    uInteractors: { value: uInteractors },
   };
 
   if (hasRiverOnMap(mapId)) {
@@ -1765,23 +1879,75 @@ export function buildMapEnvironment(
     }
   }
 
-  // --- 2. MULTI-SPECIES COMPOSITE FOREST + FALLEN LOGS + UNDERGROWTH ---
-  const treePositions: { x: number; z: number; scale: number; species: 'pine' | 'spruce' | 'birch' }[] = [];
+  // --- 1B. NATURAL PONDS & SHORELINE WATER ---
+  const ponds = getPondsForMap(mapId);
+  if (ponds.length > 0) {
+    const pondMat = new THREE.MeshStandardMaterial({
+      color: 0x223b38,
+      roughness: 0.1,
+      metalness: 0.74,
+      transparent: true,
+      opacity: 0.88,
+    });
+    pondMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = windUniforms.uTime;
+      shader.vertexShader =
+        `varying vec3 vPondPos;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>\nvPondPos = position;`
+        );
+      shader.fragmentShader =
+        `uniform float uTime;\nvarying vec3 vPondPos;\n` +
+        shader.fragmentShader.replace(
+          '#include <roughnessmap_fragment>',
+          `
+          #include <roughnessmap_fragment>
+          float wRipple = sin(vPondPos.x * 8.0 + uTime * 2.1) * cos(vPondPos.y * 8.0 - uTime * 1.6) * 0.5 + 0.5;
+          diffuseColor.rgb += vec3(0.035, 0.055, 0.055) * wRipple;
+          `
+        );
+    };
+    const pondGeo = new THREE.CircleGeometry(1, 28);
+    pondGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < ponds.length; i++) {
+      const p = ponds[i];
+      const pondMesh = new THREE.Mesh(pondGeo, pondMat);
+      pondMesh.position.set(p.x, p.waterY, p.z);
+      pondMesh.scale.set(p.rx * 1.04, 1, p.rz * 1.04);
+      pondMesh.receiveShadow = true;
+      worldGroup.add(pondMesh);
+    }
+  }
+
+  // --- 2. FOREST BELTS, MULTI-SPECIES TREES, DAMAGED TRUNKS, FALLEN LOGS & REACTIVE FOLIAGE ---
+  type TreeSpecies = 'pine' | 'spruce' | 'birch' | 'damaged';
+  const treePositions: {
+    x: number;
+    z: number;
+    scale: number;
+    species: TreeSpecies;
+    dryTone: boolean;
+  }[] = [];
   const treeTarget =
     mapId === 'forest_frontier'
-      ? quality === 'low' ? 420 : quality === 'medium' ? 620 : 820
+      ? quality === 'low' ? 460 : quality === 'medium' ? 680 : 900
+      : mapId === 'farmlands' || mapId === 'rural_village' || mapId === 'river_kpp'
+      ? quality === 'low' ? 320 : quality === 'medium' ? 500 : 660
       : mapId === 'ruined_city' || mapId === 'abandoned_airfield' || mapId === 'coastal_port'
-      ? quality === 'low' ? 140 : 220
-      : quality === 'low' ? 260 : quality === 'medium' ? 420 : 560;
+      ? quality === 'low' ? 160 : 240
+      : quality === 'low' ? 280 : quality === 'medium' ? 440 : 580;
 
   let attempt = 0;
-  while (treePositions.length < treeTarget && attempt < 7200) {
+  while (treePositions.length < treeTarget && attempt < 9600) {
     attempt++;
-    const rx = (seeded(attempt * 3 + 1) - 0.5) * 315;
-    const rz = (seeded(attempt * 3 + 2) - 0.5) * 315;
+    const rx = (seeded(attempt * 3 + 1) - 0.5) * 314;
+    const rz = (seeded(attempt * 3 + 2) - 0.5) * 314;
 
-    if (distanceToRoad(rx, rz, mapId) < 9.5) continue;
-    if (distanceToRiver(rx, rz, mapId) < 7.2) continue;
+    if (distanceToRoad(rx, rz, mapId) < 8.8) continue;
+    if (distanceToSideTrack(rx, rz, mapId) < 4.5) continue;
+    if (distanceToRiver(rx, rz, mapId) < 6.8) continue;
+    if (getPondProximityAt(rx, rz, mapId).normDist < 1.28) continue;
     if (hasHarborWater(mapId) && rz > 76) continue;
     if (nearBuilding(rx, rz, 5.2)) continue;
     if (mapId === 'forest_frontier' && Math.hypot(rx + 12, rz + 112) < 10) continue;
@@ -1792,36 +1958,50 @@ export function buildMapEnvironment(
     if (mapId === 'coastal_port' && rz > -60 && Math.abs(rx) < 56) continue;
     if (mapId === 'rail_station' && rx > -8 && rx < 36 && Math.abs(rz) < 105) continue;
 
-    const inPerimeter = Math.abs(rx) > 95 || Math.abs(rz) > 102;
-    const keepDense =
+    const belt = getForestBeltInfoAt(rx, rz, mapId);
+    const acceptChance =
       mapId === 'forest_frontier'
-        ? Math.hypot(rx + 6, rz + 44) > 12 && Math.hypot(rx - 14, rz - 88) > 10
-        : mapId === 'alpine_base'
-        ? Math.abs(rx) > 48 || rz < -42 || rz > 96
-        : mapId === 'farmlands'
-        ? inPerimeter || (Math.abs(rx) > 44 && seeded(attempt * 7) > 0.45)
-        : inPerimeter || (Math.abs(rx) > 38 && seeded(attempt * 7) > 0.35);
+        ? belt.intensity * 0.85 + 0.25
+        : mapId === 'farmlands' || mapId === 'rural_village'
+        ? belt.intensity * 0.96 + 0.04
+        : belt.intensity * 0.82 + (Math.abs(rx) > 54 ? 0.14 : 0.02);
 
-    if (keepDense) {
-      const spRand = seeded(attempt * 11);
-      const species = isSnowMap
-        ? spRand > 0.3 ? 'spruce' : 'pine'
-        : spRand > 0.44 ? 'pine' : spRand > 0.2 ? 'spruce' : 'birch';
-      treePositions.push({
-        x: rx,
-        z: rz,
-        scale: 0.82 + seeded(attempt * 5) * 0.78,
-        species,
-      });
+    if (seeded(attempt * 7 + 19) > acceptChance) continue;
+
+    const spRand = seeded(attempt * 11 + 5);
+    let species: TreeSpecies;
+    if (isSnowMap) {
+      species = spRand < 0.08 ? 'damaged' : spRand > 0.34 ? 'spruce' : 'pine';
+    } else if (belt.style === 'conifer') {
+      species = spRand < 0.09 ? 'damaged' : spRand < 0.56 ? 'pine' : spRand < 0.9 ? 'spruce' : 'birch';
+    } else if (belt.style === 'birch') {
+      species = spRand < 0.08 ? 'damaged' : spRand < 0.74 ? 'birch' : 'pine';
+    } else if (belt.style === 'dry') {
+      species = spRand < 0.26 ? 'damaged' : spRand < 0.68 ? 'birch' : 'pine';
+    } else {
+      species = spRand < 0.1 ? 'damaged' : spRand < 0.44 ? 'pine' : spRand < 0.7 ? 'spruce' : 'birch';
     }
+
+    treePositions.push({
+      x: rx,
+      z: rz,
+      scale: 0.74 + seeded(attempt * 5 + 3) * 0.96,
+      species,
+      dryTone: belt.style === 'dry' || seeded(attempt * 13 + 9) < 0.16,
+    });
   }
 
-  const trunkGeo = new THREE.CylinderGeometry(0.15, 0.42, 6.0, 8);
+  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.44, 6.2, 8);
   trunkGeo.translate(0, 3.0, 0);
+  const rootFlareGeo = new THREE.ConeGeometry(0.72, 1.05, 7);
+  rootFlareGeo.translate(0, 0.48, 0);
+  const damagedTrunkGeo = new THREE.CylinderGeometry(0.22, 0.46, 3.3, 7);
+  damagedTrunkGeo.translate(0, 1.6, 0);
+
   const trunkMat = new THREE.MeshStandardMaterial({
     map: textures.bark,
     normalMap: textures.barkNormal,
-    normalScale: new THREE.Vector2(0.9, 0.9),
+    normalScale: new THREE.Vector2(0.95, 0.95),
     roughness: 0.92,
     metalness: 0.02,
   });
@@ -1832,14 +2012,16 @@ export function buildMapEnvironment(
     metalness: 0.02,
   });
 
-  const spruceLowerGeo = new THREE.ConeGeometry(2.7, 4.5, 9);
-  spruceLowerGeo.translate(0, 4.5, 0);
-  const spruceMidGeo = new THREE.ConeGeometry(2.0, 3.9, 9);
-  spruceMidGeo.translate(0, 7.0, 0);
-  const spruceTopGeo = new THREE.ConeGeometry(1.22, 3.1, 8);
-  spruceTopGeo.translate(0, 9.2, 0);
-  const birchCrownGeo = new THREE.DodecahedronGeometry(1.72, 1);
-  birchCrownGeo.translate(0, 6.2, 0);
+  const spruceLowerGeo = new THREE.ConeGeometry(2.75, 4.5, 9);
+  spruceLowerGeo.translate(0, 4.4, 0);
+  const spruceMidGeo = new THREE.ConeGeometry(2.02, 3.9, 9);
+  spruceMidGeo.translate(0, 6.9, 0);
+  const spruceTopGeo = new THREE.ConeGeometry(1.24, 3.15, 8);
+  spruceTopGeo.translate(0, 9.15, 0);
+  const birchCrownGeo = new THREE.DodecahedronGeometry(1.68, 1);
+  birchCrownGeo.translate(0, 6.1, 0);
+  const birchSubCrownGeo = new THREE.DodecahedronGeometry(1.18, 1);
+  birchSubCrownGeo.translate(0.9, 5.4, 0.45);
 
   const foliageMat = new THREE.MeshStandardMaterial({
     map: textures.foliage,
@@ -1848,13 +2030,64 @@ export function buildMapEnvironment(
     metalness: 0.02,
   });
 
+  // Reactive vegetation shader helper (shared by grass, pass-through bushes, and shoreline reeds)
+  const injectReactiveSway = (mat: THREE.MeshStandardMaterial, heightNorm: number, pushScale: number) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = windUniforms.uTime;
+      shader.uniforms.uWind = windUniforms.uWind;
+      shader.uniforms.uInteractors = windUniforms.uInteractors;
+      shader.vertexShader =
+        `uniform float uTime;\nuniform float uWind;\nuniform vec4 uInteractors[8];\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `
+          #include <begin_vertex>
+          float swayH = clamp(position.y / ${heightNorm.toFixed(2)}, 0.0, 1.0);
+          vec4 wp = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          float wave = sin(uTime * 2.15 + wp.x * 0.24 + wp.z * 0.19) * 0.16 * uWind;
+          float gust = cos(uTime * 1.18 + wp.x * 0.09 - wp.z * 0.07) * 0.08 * uWind;
+          float bendW = swayH * swayH;
+          transformed.x += (wave + gust) * bendW;
+          transformed.z += (wave * 0.55) * bendW;
+
+          for (int i = 0; i < 8; i++) {
+            vec4 act = uInteractors[i];
+            if (act.w > 0.05) {
+              vec2 d = wp.xz - act.xz;
+              float distSq = dot(d, d);
+              float rad = act.w;
+              if (distSq < rad * rad && abs(wp.y - act.y) < 2.6) {
+                float dist = sqrt(max(distSq, 0.0004));
+                float push = (1.0 - dist / rad);
+                push = push * push * ${pushScale.toFixed(2)} * swayH;
+                transformed.xz += (d / dist) * push;
+                transformed.y -= push * 0.34;
+              }
+            }
+          }
+          `
+        );
+    };
+  };
+
+  const bushMaterial = new THREE.MeshStandardMaterial({
+    map: textures.foliage,
+    color: isSnowMap ? 0x6b7c70 : 0xffffff,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  injectReactiveSway(bushMaterial, 1.25, 0.72);
+
   const tCount = Math.max(1, treePositions.length);
   const pineTrunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, tCount);
+  const rootFlareInst = new THREE.InstancedMesh(rootFlareGeo, trunkMat, tCount);
+  const damagedTrunkInst = new THREE.InstancedMesh(damagedTrunkGeo, trunkMat, tCount);
   const birchTrunkInst = new THREE.InstancedMesh(trunkGeo, birchTrunkMat, tCount);
   const lowerInst = new THREE.InstancedMesh(spruceLowerGeo, foliageMat, tCount);
   const midInst = new THREE.InstancedMesh(spruceMidGeo, foliageMat, tCount);
   const topInst = new THREE.InstancedMesh(spruceTopGeo, foliageMat, tCount);
   const broadInst = new THREE.InstancedMesh(birchCrownGeo, foliageMat, tCount);
+  const broadSubInst = new THREE.InstancedMesh(birchSubCrownGeo, foliageMat, tCount);
   const snowCrownInst = isSnowMap
     ? new THREE.InstancedMesh(spruceTopGeo, snowCapMat, tCount)
     : null;
@@ -1862,6 +2095,7 @@ export function buildMapEnvironment(
   pineTrunkInst.castShadow = !isSoftwareGl;
   pineTrunkInst.receiveShadow = true;
   birchTrunkInst.castShadow = !isSoftwareGl;
+  damagedTrunkInst.castShadow = !isSoftwareGl;
   lowerInst.castShadow = !isSoftwareGl;
   midInst.castShadow = !isSoftwareGl;
   broadInst.castShadow = !isSoftwareGl;
@@ -1873,29 +2107,65 @@ export function buildMapEnvironment(
     const t = treePositions[i];
     const gy = groundHeightAt(t.x, t.z, mapId);
     const ry = seeded(i * 13) * Math.PI * 2;
-    const sy = t.scale * (0.9 + seeded(i * 17) * 0.28);
+    const sy = t.scale * (0.86 + seeded(i * 17) * 0.34);
 
-    dummy.position.set(t.x, gy - 0.15, t.z);
-    dummy.rotation.set(0, ry, 0);
-    dummy.scale.set(t.scale, sy, t.scale);
-    dummy.updateMatrix();
-
-    if (t.species === 'birch') {
-      birchTrunkInst.setMatrixAt(i, dummy.matrix);
-      dummy.scale.set(t.scale * 1.45, t.scale * 1.35, t.scale * 1.45);
+    if (t.species === 'damaged') {
+      dummy.position.set(t.x, gy - 0.14, t.z);
+      dummy.rotation.set((seeded(i * 5) - 0.5) * 0.16, ry, (seeded(i * 7) - 0.5) * 0.16);
+      dummy.scale.set(t.scale * 0.92, t.scale * (0.65 + seeded(i * 29) * 0.55), t.scale * 0.92);
       dummy.updateMatrix();
-      broadInst.setMatrixAt(i, dummy.matrix);
+      damagedTrunkInst.setMatrixAt(i, dummy.matrix);
+      rootFlareInst.setMatrixAt(i, dummy.matrix);
+      tint.setHSL(0.07, 0.15, 0.24 + seeded(i * 23) * 0.12);
+      damagedTrunkInst.setColorAt(i, tint);
 
       dummy.scale.setScalar(0.001);
       dummy.updateMatrix();
       pineTrunkInst.setMatrixAt(i, dummy.matrix);
+      birchTrunkInst.setMatrixAt(i, dummy.matrix);
+      lowerInst.setMatrixAt(i, dummy.matrix);
+      midInst.setMatrixAt(i, dummy.matrix);
+      topInst.setMatrixAt(i, dummy.matrix);
+      broadInst.setMatrixAt(i, dummy.matrix);
+      broadSubInst.setMatrixAt(i, dummy.matrix);
+      snowCrownInst?.setMatrixAt(i, dummy.matrix);
+    } else if (t.species === 'birch') {
+      dummy.position.set(t.x, gy - 0.15, t.z);
+      dummy.rotation.set(0, ry, 0);
+      dummy.scale.set(t.scale, sy, t.scale);
+      dummy.updateMatrix();
+      birchTrunkInst.setMatrixAt(i, dummy.matrix);
+      rootFlareInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.scale.set(t.scale * 1.48, sy * 1.28, t.scale * 1.48);
+      dummy.updateMatrix();
+      broadInst.setMatrixAt(i, dummy.matrix);
+      dummy.rotation.y = ry + 1.1;
+      dummy.scale.set(t.scale * 1.28, sy * 1.14, t.scale * 1.28);
+      dummy.updateMatrix();
+      broadSubInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.scale.setScalar(0.001);
+      dummy.updateMatrix();
+      pineTrunkInst.setMatrixAt(i, dummy.matrix);
+      damagedTrunkInst.setMatrixAt(i, dummy.matrix);
       lowerInst.setMatrixAt(i, dummy.matrix);
       midInst.setMatrixAt(i, dummy.matrix);
       topInst.setMatrixAt(i, dummy.matrix);
       snowCrownInst?.setMatrixAt(i, dummy.matrix);
-      tint.setHSL(0.24 + seeded(i * 19) * 0.06, 0.34, 0.38 + seeded(i * 23) * 0.22);
+
+      if (t.dryTone) {
+        tint.setHSL(0.1 + seeded(i * 19) * 0.05, 0.44, 0.38 + seeded(i * 23) * 0.16);
+      } else {
+        tint.setHSL(0.24 + seeded(i * 19) * 0.06, 0.36, 0.36 + seeded(i * 23) * 0.22);
+      }
     } else {
+      dummy.position.set(t.x, gy - 0.15, t.z);
+      dummy.rotation.set(0, ry, 0);
+      dummy.scale.set(t.scale, sy, t.scale);
+      dummy.updateMatrix();
       pineTrunkInst.setMatrixAt(i, dummy.matrix);
+      rootFlareInst.setMatrixAt(i, dummy.matrix);
       lowerInst.setMatrixAt(i, dummy.matrix);
       midInst.setMatrixAt(i, dummy.matrix);
       if (t.species === 'spruce') {
@@ -1915,14 +2185,22 @@ export function buildMapEnvironment(
       dummy.scale.setScalar(0.001);
       dummy.updateMatrix();
       birchTrunkInst.setMatrixAt(i, dummy.matrix);
+      damagedTrunkInst.setMatrixAt(i, dummy.matrix);
       broadInst.setMatrixAt(i, dummy.matrix);
-      tint.setHSL(0.26 + seeded(i * 19) * 0.05, isSnowMap ? 0.18 : 0.28, 0.31 + seeded(i * 23) * 0.18);
+      broadSubInst.setMatrixAt(i, dummy.matrix);
+
+      if (t.dryTone && !isSnowMap) {
+        tint.setHSL(0.18 + seeded(i * 19) * 0.05, 0.26, 0.28 + seeded(i * 23) * 0.14);
+      } else {
+        tint.setHSL(0.26 + seeded(i * 19) * 0.05, isSnowMap ? 0.18 : 0.28, 0.3 + seeded(i * 23) * 0.18);
+      }
     }
 
     lowerInst.setColorAt(i, tint);
     midInst.setColorAt(i, tint);
     topInst.setColorAt(i, tint);
     broadInst.setColorAt(i, tint);
+    broadSubInst.setColorAt(i, tint);
 
     if (Math.abs(t.x) < 152 && Math.abs(t.z) < 152) {
       collisions.cylinders.push({ x: t.x, z: t.z, radius: 0.44 * t.scale });
@@ -1932,11 +2210,14 @@ export function buildMapEnvironment(
 
   const instList: THREE.InstancedMesh[] = [
     pineTrunkInst,
+    rootFlareInst,
+    damagedTrunkInst,
     birchTrunkInst,
     lowerInst,
     midInst,
     topInst,
     broadInst,
+    broadSubInst,
   ];
   if (snowCrownInst) instList.push(snowCrownInst);
 
@@ -1947,34 +2228,93 @@ export function buildMapEnvironment(
     worldGroup.add(inst);
   });
 
-  // Fallen logs in forest / rural outskirts
-  if (mapId === 'forest_frontier' || mapId === 'rural_village') {
-    for (let i = 0; i < 16; i++) {
-      const lx = (seeded(i * 97) - 0.5) * 140;
-      const lz = (seeded(i * 101) - 0.5) * 140;
-      if (distanceToRoad(lx, lz, mapId) < 8 || nearBuilding(lx, lz, 4)) continue;
+  // Fallen mossy logs & uprooted stumps inside forest belts across wooded maps
+  if (
+    mapId === 'forest_frontier' ||
+    mapId === 'rural_village' ||
+    mapId === 'farmlands' ||
+    mapId === 'river_kpp' ||
+    mapId === 'rail_station'
+  ) {
+    let logsPlaced = 0;
+    for (let i = 0; i < 64 && logsPlaced < 24; i++) {
+      const lx = (seeded(i * 97 + 1) - 0.5) * 230;
+      const lz = (seeded(i * 101 + 3) - 0.5) * 230;
+      const belt = getForestBeltInfoAt(lx, lz, mapId);
+      if (belt.intensity < 0.2) continue;
+      if (
+        distanceToRoad(lx, lz, mapId) < 7.5 ||
+        distanceToSideTrack(lx, lz, mapId) < 4.5 ||
+        distanceToRiver(lx, lz, mapId) < 5.5 ||
+        getPondProximityAt(lx, lz, mapId).normDist < 1.25 ||
+        nearBuilding(lx, lz, 4)
+      ) {
+        continue;
+      }
       const ly = groundHeightAt(lx, lz, mapId);
-      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 4.4, 7), trunkMat);
+      const log = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22, 0.3, 4.2 + seeded(i * 19) * 1.4, 7),
+        trunkMat
+      );
       log.rotation.set(Math.PI / 2, 0, seeded(i * 103) * Math.PI);
-      log.position.set(lx, ly + 0.2, lz);
-      log.castShadow = true;
+      log.position.set(lx, ly + 0.19, lz);
+      log.castShadow = !isSoftwareGl;
+      log.receiveShadow = true;
       worldGroup.add(log);
-      collisions.covers.push({ x: lx, z: lz, radius: 1.6 });
+      collisions.covers.push({ x: lx, z: lz, radius: 1.5 });
+      logsPlaced++;
     }
   }
 
-  // Undergrowth bushes & field boulders
-  const bushCount = isSnowMap ? 80 : quality === 'low' ? 160 : 320;
-  const bushGeo = new THREE.DodecahedronGeometry(0.85, 1);
-  bushGeo.translate(0, 0.38, 0);
-  const bushInst = new THREE.InstancedMesh(bushGeo, foliageMat, bushCount);
-  for (let i = 0; i < bushCount; i++) {
-    const bx = (seeded(i * 29 + 3) - 0.5) * 260;
-    const bz = (seeded(i * 31 + 7) - 0.5) * 260;
+  // Scattered dry branches / twigs on forest-belt floors (no collision)
+  const twigCount = quality === 'low' ? 140 : 280;
+  const twigGeo = new THREE.CylinderGeometry(0.025, 0.055, 1.35, 5);
+  twigGeo.rotateZ(Math.PI / 2);
+  const twigInst = new THREE.InstancedMesh(twigGeo, trunkMat, twigCount);
+  for (let i = 0; i < twigCount; i++) {
+    const tx = (seeded(i * 149 + 17) - 0.5) * 260;
+    const tz = (seeded(i * 151 + 23) - 0.5) * 260;
+    const belt = getForestBeltInfoAt(tx, tz, mapId);
     if (
-      distanceToRoad(bx, bz, mapId) < 7.5 ||
-      distanceToRiver(bx, bz, mapId) < 5.5 ||
-      nearBuilding(bx, bz, 3.8) ||
+      belt.intensity < 0.14 ||
+      distanceToRoad(tx, tz, mapId) < 6.5 ||
+      distanceToSideTrack(tx, tz, mapId) < 3.5 ||
+      getPondProximityAt(tx, tz, mapId).normDist < 1.15 ||
+      nearBuilding(tx, tz, 3.0)
+    ) {
+      dummy.scale.setScalar(0.001);
+    } else {
+      const gy = groundHeightAt(tx, tz, mapId);
+      dummy.position.set(tx, gy + 0.04, tz);
+      dummy.rotation.set(0.05, seeded(i * 37) * Math.PI * 2, (seeded(i * 41) - 0.5) * 0.12);
+      const s = 0.65 + seeded(i * 43) * 1.1;
+      dummy.scale.set(s, s, s);
+    }
+    dummy.updateMatrix();
+    twigInst.setMatrixAt(i, dummy.matrix);
+  }
+  twigInst.instanceMatrix.needsUpdate = true;
+  twigInst.computeBoundingSphere();
+  worldGroup.add(twigInst);
+
+  // Pass-through reactive undergrowth bushes (ZERO colliders so players/bots walk smoothly through)
+  const bushCount = isSnowMap ? 110 : quality === 'low' ? 240 : quality === 'medium' ? 380 : 520;
+  const bushGeo = new THREE.DodecahedronGeometry(0.88, 1);
+  bushGeo.translate(0, 0.42, 0);
+  const bushInst = new THREE.InstancedMesh(bushGeo, bushMaterial, bushCount);
+  for (let i = 0; i < bushCount; i++) {
+    const bx = (seeded(i * 29 + 3) - 0.5) * 270;
+    const bz = (seeded(i * 31 + 7) - 0.5) * 270;
+    const belt = getForestBeltInfoAt(bx, bz, mapId);
+    const pondProx = getPondProximityAt(bx, bz, mapId).normDist;
+    const edgeChance = belt.intensity > 0.1 ? 0.92 : pondProx < 1.6 ? 0.88 : 0.25;
+    if (
+      seeded(i * 61 + 13) > edgeChance ||
+      distanceToRoad(bx, bz, mapId) < 6.4 ||
+      distanceToSideTrack(bx, bz, mapId) < 3.2 ||
+      distanceToRiver(bx, bz, mapId) < 4.5 ||
+      pondProx < 1.08 ||
+      nearBuilding(bx, bz, 3.4) ||
       (mapId === 'alpine_base' && bz > -34 && bz < 86 && Math.abs(bx) < 46)
     ) {
       dummy.scale.setScalar(0.001);
@@ -1982,11 +2322,23 @@ export function buildMapEnvironment(
       const gy = groundHeightAt(bx, bz, mapId);
       dummy.position.set(bx, gy - 0.05, bz);
       dummy.rotation.set(0, seeded(i * 37) * Math.PI * 2, 0);
-      dummy.scale.set(0.8 + seeded(i * 41) * 0.9, 0.65 + seeded(i * 43) * 0.5, 0.8 + seeded(i * 47) * 0.9);
+      dummy.scale.set(
+        0.78 + seeded(i * 41) * 0.95,
+        0.62 + seeded(i * 43) * 0.62,
+        0.78 + seeded(i * 47) * 0.95
+      );
     }
     dummy.updateMatrix();
     bushInst.setMatrixAt(i, dummy.matrix);
-    tint.setHSL(0.25 + seeded(i * 53) * 0.06, isSnowMap ? 0.14 : 0.3, 0.3 + seeded(i * 59) * 0.18);
+    if (belt.style === 'dry' && !isSnowMap) {
+      tint.setHSL(0.11 + seeded(i * 53) * 0.05, 0.36, 0.31 + seeded(i * 59) * 0.16);
+    } else {
+      tint.setHSL(
+        0.24 + seeded(i * 53) * 0.06,
+        isSnowMap ? 0.14 : 0.34,
+        0.29 + seeded(i * 59) * 0.18
+      );
+    }
     bushInst.setColorAt(i, tint);
   }
   bushInst.instanceMatrix.needsUpdate = true;
@@ -1994,13 +2346,131 @@ export function buildMapEnvironment(
   bushInst.computeBoundingSphere();
   worldGroup.add(bushInst);
 
+  // Shoreline reeds / cattails around ponds and river banks
+  if (ponds.length > 0 || hasRiverOnMap(mapId)) {
+    const reedGeo = new THREE.CylinderGeometry(0.018, 0.04, 1.35, 5);
+    reedGeo.translate(0, 0.65, 0);
+    const reedMat = new THREE.MeshStandardMaterial({
+      color: 0x5c6e3b,
+      roughness: 0.85,
+      metalness: 0.02,
+    });
+    injectReactiveSway(reedMat, 1.35, 0.58);
+    const reedCount = quality === 'low' ? 120 : 240;
+    const reedInst = new THREE.InstancedMesh(reedGeo, reedMat, reedCount);
+    for (let i = 0; i < reedCount; i++) {
+      let rx = 0;
+      let rz = 0;
+      let valid = false;
+      if (ponds.length > 0 && (i % 3 !== 0 || !hasRiverOnMap(mapId))) {
+        const pond = ponds[i % ponds.length];
+        const ang = seeded(i * 71) * Math.PI * 2;
+        const radScale = 0.94 + seeded(i * 73) * 0.24;
+        rx = pond.x + Math.cos(ang) * pond.rx * radScale;
+        rz = pond.z + Math.sin(ang) * pond.rz * radScale;
+        valid = distanceToRoad(rx, rz, mapId) > 5.2;
+      } else if (hasRiverOnMap(mapId)) {
+        rx = (seeded(i * 79) - 0.5) * 240;
+        const side = i % 2 === 0 ? 1 : -1;
+        rz = riverCenterZ(rx, mapId) + side * (3.3 + seeded(i * 83) * 1.9);
+        valid = distanceToRoad(rx, rz, mapId) > 5.8;
+      }
+      if (!valid) {
+        dummy.scale.setScalar(0.001);
+      } else {
+        const gy = groundHeightAt(rx, rz, mapId);
+        dummy.position.set(rx, gy - 0.04, rz);
+        dummy.rotation.set(
+          (seeded(i * 3) - 0.5) * 0.14,
+          seeded(i * 5) * Math.PI * 2,
+          (seeded(i * 7) - 0.5) * 0.14
+        );
+        const s = 0.72 + seeded(i * 11) * 0.72;
+        dummy.scale.set(s, s, s);
+      }
+      dummy.updateMatrix();
+      reedInst.setMatrixAt(i, dummy.matrix);
+      tint.setHSL(0.18 + seeded(i * 29) * 0.07, 0.34, 0.32 + seeded(i * 31) * 0.14);
+      reedInst.setColorAt(i, tint);
+    }
+    reedInst.instanceMatrix.needsUpdate = true;
+    if (reedInst.instanceColor) reedInst.instanceColor.needsUpdate = true;
+    reedInst.computeBoundingSphere();
+    worldGroup.add(reedInst);
+  }
+
+  // Localized drifting ground mist in dense forest belts & pond basins
+  if (!isSnowMap && (ponds.length > 0 || mapId === 'forest_frontier' || mapId === 'rural_village' || mapId === 'farmlands' || mapId === 'river_kpp')) {
+    const mistCount = quality === 'low' ? 14 : 26;
+    const mistGeo = new THREE.PlaneGeometry(14, 14);
+    mistGeo.rotateX(-Math.PI / 2);
+    const mistMat = new THREE.MeshBasicMaterial({
+      map: textures.mistPuff,
+      color: 0xcfdad8,
+      transparent: true,
+      opacity: 0.2,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    mistMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = windUniforms.uTime;
+      shader.uniforms.uWind = windUniforms.uWind;
+      shader.vertexShader =
+        `uniform float uTime;\nuniform float uWind;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `
+          #include <begin_vertex>
+          vec4 mp = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          transformed.x += sin(uTime * 0.22 + mp.z * 0.08) * 1.4 * uWind;
+          transformed.z += cos(uTime * 0.18 + mp.x * 0.08) * 1.1;
+          `
+        );
+    };
+    const mistInst = new THREE.InstancedMesh(mistGeo, mistMat, mistCount);
+    let mistIdx = 0;
+    for (let i = 0; i < ponds.length && mistIdx < mistCount; i++) {
+      const p = ponds[i];
+      dummy.position.set(p.x, p.waterY + 0.38, p.z);
+      dummy.rotation.set(0, seeded(i * 41) * Math.PI, 0);
+      dummy.scale.set(p.rx * 0.16, 1, p.rz * 0.16);
+      dummy.updateMatrix();
+      mistInst.setMatrixAt(mistIdx++, dummy.matrix);
+    }
+    for (let a = 0; a < 120 && mistIdx < mistCount; a++) {
+      const mx = (seeded(a * 173 + 7) - 0.5) * 230;
+      const mz = (seeded(a * 179 + 11) - 0.5) * 230;
+      const belt = getForestBeltInfoAt(mx, mz, mapId);
+      if (belt.intensity < 0.42 || distanceToRoad(mx, mz, mapId) < 8) continue;
+      const my = groundHeightAt(mx, mz, mapId) + 0.52;
+      dummy.position.set(mx, my, mz);
+      dummy.rotation.set(0, seeded(a * 19) * Math.PI, 0);
+      const ms = 0.85 + seeded(a * 23) * 0.85;
+      dummy.scale.set(ms, 1, ms);
+      dummy.updateMatrix();
+      mistInst.setMatrixAt(mistIdx++, dummy.matrix);
+    }
+    while (mistIdx < mistCount) {
+      dummy.scale.setScalar(0.001);
+      dummy.updateMatrix();
+      mistInst.setMatrixAt(mistIdx++, dummy.matrix);
+    }
+    mistInst.instanceMatrix.needsUpdate = true;
+    mistInst.computeBoundingSphere();
+    worldGroup.add(mistInst);
+  }
+
   const smallRockCount = quality === 'low' ? 120 : 240;
   const smallRockGeo = new THREE.DodecahedronGeometry(0.45, 0);
   const smallRockInst = new THREE.InstancedMesh(smallRockGeo, rockMat, smallRockCount);
   for (let i = 0; i < smallRockCount; i++) {
     const rx = (seeded(i * 107 + 11) - 0.5) * 250;
     const rz = (seeded(i * 109 + 13) - 0.5) * 250;
-    if (distanceToRoad(rx, rz, mapId) < 5.2 || nearBuilding(rx, rz, 3.5)) {
+    if (
+      distanceToRoad(rx, rz, mapId) < 5.2 ||
+      distanceToSideTrack(rx, rz, mapId) < 2.8 ||
+      nearBuilding(rx, rz, 3.5)
+    ) {
       dummy.scale.setScalar(0.001);
     } else {
       const gy = groundHeightAt(rx, rz, mapId);
@@ -2015,15 +2485,15 @@ export function buildMapEnvironment(
   smallRockInst.computeBoundingSphere();
   worldGroup.add(smallRockInst);
 
-  // --- 3. WIND-ANIMATED NATURAL CURVED 3D GRASS (omitted on heavy snow terrain) ---
+  // --- 3. WIND + ACTOR-REACTIVE CURVED 3D GRASS ---
   const grassCount = isSnowMap
-    ? 120
-    : quality === 'low' ? 2200 : quality === 'medium' ? 4600 : 7800;
+    ? 140
+    : quality === 'low' ? 2800 : quality === 'medium' ? 5600 : 9000;
   const tuftGeo = buildCurvedGrassTuftGeometry();
 
   const grassMaterial = new THREE.MeshStandardMaterial({
     map: textures.grassBlade,
-    color: isSnowMap ? 0x626c5a : 0x6f8245,
+    color: isSnowMap ? 0x626c5a : 0x738646,
     roughness: 0.84,
     metalness: 0.02,
     side: THREE.DoubleSide,
@@ -2031,18 +2501,38 @@ export function buildMapEnvironment(
   grassMaterial.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = windUniforms.uTime;
     shader.uniforms.uWind = windUniforms.uWind;
+    shader.uniforms.uInteractors = windUniforms.uInteractors;
     shader.vertexShader =
-      `uniform float uTime;\nuniform float uWind;\n` +
+      `uniform float uTime;\nuniform float uWind;\nuniform vec4 uInteractors[8];\n` +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `
         #include <begin_vertex>
         float swayHeight = clamp(position.y / 0.84, 0.0, 1.0);
         vec4 wp = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        float wave = sin(uTime * 2.2 + wp.x * 0.25 + wp.z * 0.18) * 0.18 * uWind;
+        float playerDist = length(wp.xz - uInteractors[0].xz);
+        float distFade = 1.0 - smoothstep(92.0, 136.0, playerDist);
+        transformed *= distFade;
+        float wave = sin(uTime * 2.25 + wp.x * 0.25 + wp.z * 0.18) * 0.18 * uWind;
         float gust = cos(uTime * 1.2 + wp.x * 0.09) * 0.09 * uWind;
         transformed.x += (wave + gust) * swayHeight * swayHeight;
         transformed.z += (wave * 0.55) * swayHeight * swayHeight;
+
+        for (int i = 0; i < 8; i++) {
+          vec4 act = uInteractors[i];
+          if (act.w > 0.05) {
+            vec2 d = wp.xz - act.xz;
+            float distSq = dot(d, d);
+            float rad = act.w;
+            if (distSq < rad * rad && abs(wp.y - act.y) < 2.6) {
+              float dist = sqrt(max(distSq, 0.0004));
+              float push = (1.0 - dist / rad);
+              push = push * push * 0.65 * swayHeight;
+              transformed.xz += (d / dist) * push;
+              transformed.y -= push * 0.42;
+            }
+          }
+        }
         `
       );
   };
@@ -2050,12 +2540,21 @@ export function buildMapEnvironment(
   const grassInst = new THREE.InstancedMesh(tuftGeo, grassMaterial, grassCount);
   grassInst.receiveShadow = true;
   for (let i = 0; i < grassCount; i++) {
-    const gx = (seeded(i * 61 + 5) - 0.5) * 260;
-    const gz = (seeded(i * 67 + 9) - 0.5) * 260;
+    const gx = (seeded(i * 61 + 5) - 0.5) * 270;
+    const gz = (seeded(i * 67 + 9) - 0.5) * 270;
+    const belt = getForestBeltInfoAt(gx, gz, mapId);
+    const pondProx = getPondProximityAt(gx, gz, mapId).normDist;
+    const isTransitionEdge = belt.intensity > 0.06 && belt.intensity < 0.72;
+    const densityPass =
+      isTransitionEdge || pondProx < 1.75 || seeded(i * 89 + 1) < (mapId === 'farmlands' ? 0.58 : 0.74);
+
     if (
       isSnowMap ||
-      distanceToRoad(gx, gz, mapId) < 5.0 ||
-      distanceToRiver(gx, gz, mapId) < 4.8 ||
+      !densityPass ||
+      distanceToRoad(gx, gz, mapId) < 4.7 ||
+      distanceToSideTrack(gx, gz, mapId) < 2.2 ||
+      distanceToRiver(gx, gz, mapId) < 4.3 ||
+      pondProx < 0.98 ||
       nearBuilding(gx, gz, 2.5) ||
       (mapId === 'ruined_city' && Math.abs(gx) < 44 && gz > -76 && gz < 84)
     ) {
@@ -2064,12 +2563,17 @@ export function buildMapEnvironment(
       const gy = groundHeightAt(gx, gz, mapId);
       dummy.position.set(gx, gy - 0.03, gz);
       dummy.rotation.set(0, seeded(i * 71) * Math.PI * 2, 0);
-      const s = 0.72 + seeded(i * 73) * 0.82;
-      dummy.scale.set(s, s, s);
+      const tallBonus = isTransitionEdge || pondProx < 1.5 ? 0.34 : 0;
+      const s = 0.74 + tallBonus + seeded(i * 73) * 0.85;
+      dummy.scale.set(s * 0.95, s, s * 0.95);
     }
     dummy.updateMatrix();
     grassInst.setMatrixAt(i, dummy.matrix);
-    tint.setHSL(0.22 + seeded(i * 79) * 0.06, 0.36, 0.34 + seeded(i * 83) * 0.22);
+    if (belt.style === 'dry' || (mapId === 'farmlands' && seeded(i * 97) > 0.45)) {
+      tint.setHSL(0.13 + seeded(i * 79) * 0.07, 0.42, 0.38 + seeded(i * 83) * 0.2);
+    } else {
+      tint.setHSL(0.22 + seeded(i * 79) * 0.06, 0.38, 0.33 + seeded(i * 83) * 0.22);
+    }
     grassInst.setColorAt(i, tint);
   }
   grassInst.instanceMatrix.needsUpdate = true;
@@ -2328,6 +2832,51 @@ export function buildMapEnvironment(
     worldGroup.add(g);
     collisions.cylinders.push({ x, z, radius: 0.85 });
   };
+
+  // Abandoned ruined farm sheds / field outbuildings on rural/forest maps
+  const addRuinedShed = (sx: number, sz: number, rotY = 0) => {
+    const gy = groundHeightAt(sx, sz, mapId);
+    const g = new THREE.Group();
+    g.position.set(sx, gy, sz);
+    g.rotation.y = rotY;
+    const w = 4.6;
+    const d = 3.8;
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.22, d + 0.3), concreteMat);
+    slab.position.y = 0.11;
+    slab.receiveShadow = true;
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(w, 2.45, 0.26), brickMat);
+    backWall.position.set(0, 1.32, -d * 0.5);
+    backWall.castShadow = true;
+    backWall.receiveShadow = true;
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.26, 2.1, d), woodMat);
+    leftWall.position.set(-w * 0.5, 1.15, 0);
+    leftWall.castShadow = true;
+    const rightBroken = new THREE.Mesh(new THREE.BoxGeometry(0.26, 1.35, d * 0.65), brickMat);
+    rightBroken.position.set(w * 0.5, 0.78, -d * 0.16);
+    rightBroken.castShadow = true;
+    const roofBeam = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.16, d * 0.62), roofMat);
+    roofBeam.position.set(-0.2, 2.52, -d * 0.18);
+    roofBeam.rotation.z = -0.14;
+    roofBeam.castShadow = true;
+    g.add(slab, backWall, leftWall, rightBroken, roofBeam);
+    worldGroup.add(g);
+    collisions.occluders.push(backWall, leftWall, rightBroken);
+    const hw = Math.abs(Math.cos(rotY)) * (w * 0.5) + Math.abs(Math.sin(rotY)) * (d * 0.5);
+    const hd = Math.abs(Math.sin(rotY)) * (w * 0.5) + Math.abs(Math.cos(rotY)) * (d * 0.5);
+    collisions.boxes.push({ minX: sx - hw, maxX: sx + hw, minZ: sz - hd, maxZ: sz + hd, maxY: gy + 2.5 });
+    collisions.covers.push({ x: sx, z: sz + d * 0.5 + 1.2, radius: 1.8 });
+  };
+
+  if (mapId === 'forest_frontier') {
+    addRuinedShed(24, -46, 0.25);
+    addRuinedShed(-28, 34, -0.4);
+  } else if (mapId === 'farmlands') {
+    addRuinedShed(-28, 62, 0.18);
+    addRuinedShed(30, -56, -0.32);
+  } else if (mapId === 'rural_village') {
+    addRuinedShed(-36, -64, 0.3);
+    addRuinedShed(38, 44, -0.22);
+  }
 
   if (mapId === 'forest_frontier') {
     [-18, -8, 2, 12].forEach((tx, idx) => {

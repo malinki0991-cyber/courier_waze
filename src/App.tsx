@@ -605,6 +605,8 @@ export default function App() {
           onSelectChoice={(choiceId, optionId, label) =>
             engineRef.current?.resolveChoice(choiceId, optionId, label)
           }
+          onSelectBuildItem={(type) => engineRef.current?.selectBuildItem(type)}
+          onSelectShovelSoil={(soil) => engineRef.current?.selectShovelSoil(soil)}
           chatOpen={mpChatOpen}
           chatMessages={mpLobbyChat}
           voiceEnabled={mpVoiceEnabled}
@@ -655,6 +657,10 @@ export default function App() {
           isMultiplayer={isMpSession}
           onResume={() => updateOverlay('none')}
           onRestart={() => launchOperation(activeLaunch)}
+          onResetWorld={() => {
+            engineRef.current?.resetPersistentWorld();
+            updateOverlay('none');
+          }}
           onOpenSettings={() => updateOverlay('settings')}
           onExitToMenu={handleExitToMenu}
           onLeaveServer={handleLeaveServer}

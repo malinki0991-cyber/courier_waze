@@ -1,10 +1,19 @@
 import * as THREE from 'three';
-import { GameSettings, PrimaryWeaponId, SecondaryWeaponId, VehicleKind } from './types';
+import {
+  FlyingObjectKind,
+  FlyingObjectStateCode,
+  GameSettings,
+  PrimaryWeaponId,
+  SecondaryWeaponId,
+  VehicleKind,
+} from './types';
 
 export type SurfaceType =
   | 'forest'
   | 'grass'
   | 'dirt'
+  | 'sand'
+  | 'mud'
   | 'rubble'
   | 'concrete'
   | 'wood'
@@ -419,7 +428,8 @@ export class SpatialAudioEngine {
     nearestEnemyDrone: { pos: THREE.Vector3; isFpv: boolean; distance: number } | null,
     heliPos: THREE.Vector3 | null,
     time: number,
-    riverProximity = 0
+    riverProximity = 0,
+    isNight = false
   ): void {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
@@ -439,40 +449,62 @@ export class SpatialAudioEngine {
 
     if (this.windFilter && this.windGain) {
       const gust = 0.5 + 0.5 * Math.sin(time * 0.45) * Math.cos(time * 0.21);
-      const baseFreq = inForest ? 560 : 270;
-      this.windFilter.frequency.setTargetAtTime(baseFreq + gust * 280, now, 0.2);
+      const baseFreq = inForest ? 620 : 280;
+      this.windFilter.frequency.setTargetAtTime(baseFreq + gust * (inForest ? 340 : 240), now, 0.2);
       this.windGain.gain.setTargetAtTime(
-        (0.08 + windStrength * 0.14 + (inForest ? 0.05 : 0)) * (0.7 + gust * 0.4),
+        (0.08 + windStrength * 0.14 + (inForest ? 0.065 : 0)) * (0.7 + gust * 0.42),
         now,
         0.2
       );
     }
 
     if (this.rainGain) {
-      const targetRain = this.settings.rainEnabled ? rainIntensity * 0.22 : 0;
+      const targetRain = this.settings.rainEnabled ? rainIntensity * 0.24 : 0;
       this.rainGain.gain.setTargetAtTime(targetRain, now, 0.3);
     }
 
     if (this.riverGain) {
-      this.riverGain.gain.setTargetAtTime(THREE.MathUtils.clamp(riverProximity, 0, 1) * 0.18, now, 0.25);
+      this.riverGain.gain.setTargetAtTime(THREE.MathUtils.clamp(riverProximity, 0, 1) * 0.19, now, 0.25);
     }
 
-    if (inForest && rainIntensity < 0.3 && time > this.nextChirpTime && this.sfxGain) {
-      this.nextChirpTime = time + 2.8 + Math.random() * 4.5;
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      const baseF = 2400 + Math.random() * 1400;
-      osc.frequency.setValueAtTime(baseF, now);
-      osc.frequency.exponentialRampToValueAtTime(baseF * 1.25, now + 0.05);
-      osc.frequency.exponentialRampToValueAtTime(baseF * 0.85, now + 0.11);
-      const cg = this.ctx.createGain();
-      cg.gain.setValueAtTime(0.001, now);
-      cg.gain.linearRampToValueAtTime(0.026, now + 0.02);
-      cg.gain.exponentialRampToValueAtTime(0.0005, now + 0.13);
-      osc.connect(cg);
-      cg.connect(this.sfxGain);
-      osc.start(now);
-      osc.stop(now + 0.14);
+    if (inForest && rainIntensity < 0.35 && time > this.nextChirpTime && this.sfxGain) {
+      if (!isNight) {
+        this.nextChirpTime = time + 2.1 + Math.random() * 4.2;
+        const notes = 2 + Math.floor(Math.random() * 2);
+        const baseF = 2150 + Math.random() * 1450;
+        for (let n = 0; n < notes; n++) {
+          const offset = n * (0.085 + Math.random() * 0.04);
+          const osc = this.ctx.createOscillator();
+          osc.type = 'sine';
+          const nf = baseF * (1 + (n % 2 === 0 ? 0.14 : -0.09));
+          osc.frequency.setValueAtTime(nf, now + offset);
+          osc.frequency.exponentialRampToValueAtTime(nf * 1.24, now + offset + 0.045);
+          osc.frequency.exponentialRampToValueAtTime(nf * 0.88, now + offset + 0.095);
+          const cg = this.ctx.createGain();
+          cg.gain.setValueAtTime(0.001, now + offset);
+          cg.gain.linearRampToValueAtTime(0.024, now + offset + 0.018);
+          cg.gain.exponentialRampToValueAtTime(0.0005, now + offset + 0.11);
+          osc.connect(cg);
+          cg.connect(this.sfxGain);
+          osc.start(now + offset);
+          osc.stop(now + offset + 0.12);
+        }
+      } else {
+        // Distant forest night owl / nocturnal call
+        this.nextChirpTime = time + 5.5 + Math.random() * 6.5;
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(410, now);
+        osc.frequency.linearRampToValueAtTime(340, now + 0.28);
+        const cg = this.ctx.createGain();
+        cg.gain.setValueAtTime(0.001, now);
+        cg.gain.linearRampToValueAtTime(0.022, now + 0.06);
+        cg.gain.exponentialRampToValueAtTime(0.0005, now + 0.34);
+        osc.connect(cg);
+        cg.connect(this.sfxGain);
+        osc.start(now);
+        osc.stop(now + 0.36);
+      }
     }
 
     if (this.ewStaticGain) {
@@ -707,6 +739,10 @@ export class SpatialAudioEngine {
         ? 1150
         : surface === 'snow'
         ? 1620
+        : surface === 'sand'
+        ? 1380
+        : surface === 'mud'
+        ? 390
         : surface === 'concrete'
         ? 1260
         : surface === 'wood'
@@ -719,15 +755,16 @@ export class SpatialAudioEngine {
         ? 760
         : 610;
     filter.frequency.value = freq + (Math.random() - 0.5) * 180;
-    filter.Q.value = surface === 'wood' ? 2.6 : surface === 'snow' ? 1.8 : 1.4;
+    filter.Q.value =
+      surface === 'wood' ? 2.6 : surface === 'snow' || surface === 'sand' ? 1.8 : 1.4;
 
     const g = this.ctx.createGain();
     const vol =
-      surface === 'water'
+      surface === 'water' || surface === 'mud'
         ? sprinting
           ? 0.2
           : 0.12
-        : surface === 'snow'
+        : surface === 'snow' || surface === 'sand'
         ? sprinting
           ? 0.21
           : 0.13
@@ -737,7 +774,12 @@ export class SpatialAudioEngine {
     g.gain.setValueAtTime(vol, now);
     g.gain.exponentialRampToValueAtTime(
       0.001,
-      now + (surface === 'water' ? 0.18 : surface === 'snow' ? 0.13 : 0.095)
+      now +
+        (surface === 'water' || surface === 'mud'
+          ? 0.18
+          : surface === 'snow' || surface === 'sand'
+          ? 0.14
+          : 0.095)
     );
 
     src.connect(filter);
@@ -757,7 +799,41 @@ export class SpatialAudioEngine {
       tg.connect(this.sfxGain);
       thud.start(now);
       thud.stop(now + 0.065);
+    } else if (surface === 'forest' || surface === 'grass') {
+      // Crisp leaf / dry twig / grass blade rustle layer
+      const rustle = this.ctx.createBufferSource();
+      rustle.buffer = this.noiseBuffer;
+      const rf = this.ctx.createBiquadFilter();
+      rf.type = 'highpass';
+      rf.frequency.value = surface === 'forest' ? 1950 : 2450;
+      const rg = this.ctx.createGain();
+      rg.gain.setValueAtTime(sprinting ? 0.085 : 0.048, now);
+      rg.gain.exponentialRampToValueAtTime(0.001, now + (surface === 'forest' ? 0.11 : 0.09));
+      rustle.connect(rf);
+      rf.connect(rg);
+      rg.connect(this.sfxGain);
+      rustle.start(now, Math.random() * 0.6, 0.12);
     }
+  }
+
+  public playFoliageRustle(intensity = 0.65, pos?: THREE.Vector3): void {
+    if (!this.ctx || !this.noiseBuffer || !this.sfxGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dest = this.createSpatialDestination(pos);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(2200 + Math.random() * 650, now);
+    filter.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(THREE.MathUtils.clamp(intensity, 0.15, 1) * 0.075, now + 0.035);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(dest);
+    src.start(now, Math.random() * 0.7, 0.24);
   }
 
   public playExplosion(pos: THREE.Vector3, distant = false): void {
@@ -1007,6 +1083,152 @@ export class SpatialAudioEngine {
     g.connect(dest);
     osc.start(now);
     osc.stop(now + 0.17);
+  }
+
+  public playDigSoil(soil: 'dirt' | 'sand' | 'snow' | 'mud', pos?: THREE.Vector3): void {
+    if (!this.ctx || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dest = this.createSpatialDestination(pos);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    const baseFreq =
+      soil === 'sand' ? 1480 : soil === 'snow' ? 1750 : soil === 'mud' ? 420 : 680;
+    f.frequency.setValueAtTime(baseFreq, now);
+    f.frequency.exponentialRampToValueAtTime(baseFreq * 0.58, now + 0.19);
+    f.Q.value = soil === 'mud' ? 2.1 : 1.2;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+    src.connect(f);
+    f.connect(g);
+    g.connect(dest);
+    src.start(now, Math.random() * 0.4, 0.24);
+
+    // Metallic spade bite clink
+    const clink = this.ctx.createOscillator();
+    clink.type = 'triangle';
+    clink.frequency.setValueAtTime(soil === 'snow' ? 420 : 690, now);
+    clink.frequency.exponentialRampToValueAtTime(210, now + 0.08);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.09, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    clink.connect(cg);
+    cg.connect(dest);
+    clink.start(now);
+    clink.stop(now + 0.1);
+  }
+
+  public playPlaceObject(pos?: THREE.Vector3): void {
+    if (!this.ctx || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dest = this.createSpatialDestination(pos);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(58, now + 0.11);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.14);
+
+    const latch = this.ctx.createOscillator();
+    latch.type = 'sine';
+    latch.frequency.setValueAtTime(920, now + 0.04);
+    latch.frequency.setValueAtTime(1240, now + 0.08);
+    const lg = this.ctx.createGain();
+    lg.gain.setValueAtTime(0.08, now + 0.04);
+    lg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    latch.connect(lg);
+    lg.connect(dest);
+    latch.start(now + 0.04);
+    latch.stop(now + 0.15);
+  }
+
+  public playSwitchLight(on: boolean, pos?: THREE.Vector3): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dest = this.createSpatialDestination(pos);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(on ? 1180 : 760, now);
+    osc.frequency.setValueAtTime(on ? 1560 : 520, now + 0.025);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.09, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  public playPropImpact(metal: boolean, pos?: THREE.Vector3): void {
+    if (metal) {
+      this.playMetalHit(pos);
+    } else {
+      this.playWoodBreak(pos);
+    }
+  }
+
+  public playFlyingBuzzPulse(
+    pos: THREE.Vector3,
+    stateOrFalling: boolean | FlyingObjectStateCode,
+    kind: FlyingObjectKind = 'geran'
+  ): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dest = this.createSpatialDestination(pos);
+    const mode: FlyingObjectStateCode =
+      typeof stateOrFalling === 'boolean'
+        ? stateOrFalling
+          ? 'falling'
+          : 'patrol'
+        : stateOrFalling;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = kind === 'geran' ? 'sawtooth' : 'triangle';
+
+    if (mode === 'falling') {
+      osc.frequency.setValueAtTime(450, now);
+      osc.frequency.exponentialRampToValueAtTime(108, now + 0.34);
+    } else if (mode === 'damaged') {
+      // Irregular sputtering twin-stroke hum
+      const base = kind === 'geran' ? 132 : 178;
+      osc.frequency.setValueAtTime(base + Math.random() * 18, now);
+      osc.frequency.setValueAtTime(base * 0.68, now + 0.11);
+      osc.frequency.linearRampToValueAtTime(base * 1.08, now + 0.26);
+    } else {
+      const base = kind === 'geran' ? 142 : kind === 'recon_wing' ? 210 : 122;
+      osc.frequency.setValueAtTime(base + Math.random() * 12, now);
+      osc.frequency.linearRampToValueAtTime(base + 11, now + 0.28);
+    }
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = mode === 'falling' ? 720 : mode === 'damaged' ? 420 : kind === 'geran' ? 350 : 480;
+    filter.Q.value = mode === 'damaged' ? 2.8 : 2.0;
+
+    const g = this.ctx.createGain();
+    const vol = mode === 'falling' ? 0.17 : mode === 'damaged' ? 0.12 : 0.088;
+    g.gain.setValueAtTime(vol, now);
+    if (mode === 'damaged') {
+      g.gain.setValueAtTime(vol * 0.35, now + 0.12);
+      g.gain.setValueAtTime(vol * 0.95, now + 0.18);
+    }
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+
+    osc.connect(filter);
+    filter.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.35);
   }
 
   public dispose(): void {

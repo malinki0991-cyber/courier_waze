@@ -61,13 +61,18 @@ import {
   stepSoldierRagdoll,
   syncRagdollToRig,
 } from './physics';
+import { InteractiveWorldManager } from './interactiveWorld';
+import { ExplosionVfxObjectPool } from './particlePool';
+import { getPlaceableMeta, SOIL_LABELS } from './interactiveModels';
 import {
   createTerrainMesh,
   distanceToRiver,
+  getTerrainModifications,
   getZoneNameAt,
   groundHeightAt,
   hasHarborWater,
   hasRiverOnMap,
+  isForestBeltAt,
   PLAYABLE_BOUNDS,
   resolveCharacterCollisions,
   roadCenterX,
@@ -90,10 +95,12 @@ import {
   MapMarker,
   MissionDefinition,
   ObjectiveState,
+  PlaceableObjectType,
   PlayerLoadout,
   PlayerStance,
   RadioMessage,
   SaveProgress,
+  SoilType,
   SquadBehaviorType,
   SquadClassId,
   SquadCommandType,
@@ -126,36 +133,6 @@ interface ThrownGrenade {
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   fuse: number;
-}
-
-interface SmokeParticle {
-  sprite: THREE.Sprite;
-  vel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-  startScale: number;
-  endScale: number;
-}
-
-interface SparkParticle {
-  sprite: THREE.Sprite;
-  vel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-}
-
-interface ExplosionLight {
-  light: THREE.PointLight;
-  life: number;
-  maxLife: number;
-  baseIntensity: number;
-}
-
-interface ShockwaveRing {
-  mesh: THREE.Mesh;
-  life: number;
-  maxLife: number;
-  maxScale: number;
 }
 
 interface SquadActor {
@@ -407,7 +384,12 @@ export class FrontlineEngine {
   private initialCylinderRad: number[] = [];
   private navGrid!: NavGrid;
   private jammerNodes!: Map<string, THREE.Group>;
-  private windUniforms!: { uTime: { value: number }; uWind: { value: number } };
+  private windUniforms!: {
+    uTime: { value: number };
+    uWind: { value: number };
+    uInteractors: { value: THREE.Vector4[] };
+  };
+  private foliageRustleCooldown = 0;
   private evacFlarePos!: THREE.Vector3;
   private lodObjects: THREE.LOD[] = [];
 
@@ -458,10 +440,7 @@ export class FrontlineEngine {
   private casings: ShellCasing[] = [];
   private grenades: ThrownGrenade[] = [];
   private debris: DynamicDebris[] = [];
-  private smokes: SmokeParticle[] = [];
-  private sparks: SparkParticle[] = [];
-  private explosionLights: ExplosionLight[] = [];
-  private shockwaves: ShockwaveRing[] = [];
+  private vfxPools!: ExplosionVfxObjectPool;
   private scorches: THREE.Mesh[] = [];
   private footprints: THREE.Mesh[] = [];
   private lastFootprintPos = new THREE.Vector3(999, 999, 999);
@@ -652,6 +631,7 @@ export class FrontlineEngine {
   private mpChatMessages: ChatMessagePayload[] = [];
   private mpSyncAccum = 0;
   private remotePlayers = new Map<string, RemotePlayerActor>();
+  private interactiveWorld!: InteractiveWorldManager;
 
   constructor(
     container: HTMLElement,
@@ -853,6 +833,82 @@ export class FrontlineEngine {
     this.scene.add(this.snowPoints);
 
     this.configurePostProcessing(width, height);
+
+    this.vfxPools = new ExplosionVfxObjectPool(this.scene, this.textures, this.isSoftwareGl);
+
+    this.interactiveWorld = new InteractiveWorldManager(
+      this.scene,
+      this.textures,
+      this.audio,
+      {
+        onExplosion: (pos, radius, damage) => {
+          this.triggerExplosion(pos, radius, damage, true, false);
+        },
+        onSpawnSmoke: (pos, color, scale, life) => {
+          this.vfxPools.spawnSmoke(
+            pos.x,
+            pos.y,
+            pos.z,
+            (Math.random() - 0.5) * 0.9,
+            1.4 + Math.random() * 0.8,
+            (Math.random() - 0.5) * 0.9,
+            color,
+            scale * 0.65,
+            scale * 2.1,
+            life,
+            0.72,
+            0.15,
+            0
+          );
+        },
+        onSpawnSpark: (pos, count) => {
+          for (let s = 0; s < count; s++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 3 + Math.random() * 6;
+            this.vfxPools.spawnSpark(
+              pos.x,
+              pos.y,
+              pos.z,
+              Math.cos(ang) * spd,
+              2.5 + Math.random() * 4.5,
+              Math.sin(ang) * spd,
+              0xffc966,
+              0.32,
+              0.25 + Math.random() * 0.2,
+              0.95
+            );
+          }
+        },
+        onPushRadio: (sender, role, text, priority = 'normal') => {
+          this.pushRadio(sender, role, text, priority);
+        },
+        onGrantSalvageReward: (kind) => {
+          const pMag = PRIMARY_WEAPONS[this.activeLoadout.primary].magSize;
+          this.rifleReserve += pMag * 2;
+          this.grenadeCount = Math.min(5, this.grenadeCount + 1);
+          this.xpEarnedSession += kind === 'cargo_glider' ? 95 : 70;
+          this.pushRadio(
+            'Искра',
+            'Трофеи',
+            'Собраны модули сбитого аппарата: пополнены боеприпасы и опыт!',
+            'command'
+          );
+        },
+        onSyncPlacedObject: (obj) => this.mpClient?.sendEnvPlaceObject(obj),
+        onSyncMovedObject: (id, x, y, z, yaw) => this.mpClient?.sendEnvMoveObject(id, x, y, z, yaw),
+        onSyncRemovedObject: (id) => this.mpClient?.sendEnvRemoveObject(id),
+        onSyncTogglePower: (id, poweredOn) => this.mpClient?.sendEnvTogglePower(id, poweredOn),
+        onSyncTerrainMod: (mod) => this.mpClient?.sendEnvTerrainMod(mod),
+        onSyncBuildingDamage: (mark) => this.mpClient?.sendEnvBuildingDamage(mark),
+        onSyncPhysicsProp: (prop) => this.mpClient?.sendEnvPhysicsPropUpdate(prop),
+        onSyncFlyingHit: (id, dmg, pos) => this.mpClient?.sendEnvFlyingHit(id, dmg, pos.x, pos.y, pos.z),
+        onSyncFlyingCollect: (id) => this.mpClient?.sendEnvFlyingCollect(id),
+      },
+      this.isSoftwareGl
+    );
+    this.interactiveWorld.setShadowCastingAllowed(
+      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low'
+    );
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -1098,6 +1154,8 @@ export class FrontlineEngine {
     this.fpRig.rifleGroup.visible = true;
     this.fpRig.pistolGroup.visible = false;
     this.fpRig.tabletGroup.visible = false;
+    this.fpRig.shovelGroup.visible = false;
+    this.fpRig.builderGroup.visible = false;
     this.fpRig.grenadeGroup.visible = false;
     this.fpRig.medkitGroup.visible = false;
     this.fpRig.rifleMag.position.set(0, 0, 0);
@@ -1164,6 +1222,25 @@ export class FrontlineEngine {
         this.setupGameModeEntities();
       }
     }
+
+    this.interactiveWorld.initForMap(
+      this.mission.mapId,
+      this.isMultiplayer,
+      this.collisions,
+      this.navGrid,
+      this.terrainMesh,
+      this.isMultiplayer && this.mpRoom
+        ? {
+            placedObjects: this.mpRoom.placedObjects,
+            terrainMods: this.mpRoom.terrainMods,
+            buildingDamages: this.mpRoom.buildingDamages,
+            destroyedProps: this.mpRoom.destroyedProps,
+            collectedWrecks: this.mpRoom.collectedWrecks,
+            physicsProps: this.mpRoom.physicsProps,
+            flyingStates: this.mpRoom.flyingStates,
+          }
+        : undefined
+    );
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -1360,6 +1437,62 @@ export class FrontlineEngine {
           ...this.buildCompletionStats(150),
           title: `${room.name} — ${res.reason}`,
         });
+      },
+      onEnvObjectPlaced: (ev) => {
+        this.interactiveWorld.spawnPlacedObjectLocal(ev.obj, this.collisions, this.navGrid);
+      },
+      onEnvObjectMoved: (ev) => {
+        this.interactiveWorld.movePlacedObjectLocal(
+          ev.id,
+          ev.x,
+          ev.y,
+          ev.z,
+          ev.yaw,
+          this.collisions,
+          this.navGrid
+        );
+      },
+      onEnvObjectRemoved: (ev) => {
+        this.interactiveWorld.removePlacedObjectLocal(ev.id, this.collisions, this.navGrid);
+      },
+      onEnvPowerToggled: (ev) => {
+        this.interactiveWorld.setPlacedObjectPowerLocal(ev.id, ev.poweredOn);
+      },
+      onEnvTerrainModded: (ev) => {
+        this.interactiveWorld.applyRemoteTerrainMod(ev.mod, this.terrainMesh);
+      },
+      onEnvBuildingDamaged: (ev) => {
+        this.interactiveWorld.addBuildingDamageDecalLocal(ev.mark);
+      },
+      onEnvPropDestroyedSync: (ev) => {
+        this.interactiveWorld.markDestructibleDestroyedLocal(
+          ev.propId,
+          this.collisions,
+          this.navGrid
+        );
+      },
+      onEnvPhysicsPropSynced: (ev) => {
+        this.interactiveWorld.upsertPhysicsPropLocal(ev.prop);
+      },
+      onEnvFlyingSynced: (ev) => {
+        this.interactiveWorld.syncRemoteFlyingState(
+          ev.flyingId,
+          ev.state,
+          ev.hp,
+          ev.x,
+          ev.y,
+          ev.z
+        );
+      },
+      onEnvFlyingCollected: (ev) => {
+        this.interactiveWorld.collectWreckageById(ev.wreckId);
+      },
+      onEnvWorldReset: () => {
+        this.interactiveWorld.resetPersistentWorld(
+          this.collisions,
+          this.navGrid,
+          this.terrainMesh
+        );
       },
     });
   }
@@ -1558,24 +1691,10 @@ export class FrontlineEngine {
     this.casings.forEach((c) => this.scene.remove(c.mesh));
     this.grenades.forEach((g) => this.scene.remove(g.mesh));
     this.debris.forEach((db) => this.scene.remove(db.mesh));
-    this.smokes.forEach((sm) => {
-      this.scene.remove(sm.sprite);
-      sm.sprite.material.dispose();
-    });
-    this.sparks.forEach((sp) => {
-      this.scene.remove(sp.sprite);
-      sp.sprite.material.dispose();
-    });
-    this.explosionLights.forEach((el) => this.scene.remove(el.light));
-    this.shockwaves.forEach((sw) => {
-      this.scene.remove(sw.mesh);
-      sw.mesh.geometry.dispose();
-      (sw.mesh.material as THREE.Material).dispose();
-    });
+    this.vfxPools?.releaseAll();
     this.scorches.forEach((sc) => {
       this.scene.remove(sc);
       sc.geometry.dispose();
-      (sc.material as THREE.Material).dispose();
     });
     this.footprints.forEach((fp) => this.scene.remove(fp));
     this.remotePlayers.forEach((rp) => {
@@ -1602,12 +1721,9 @@ export class FrontlineEngine {
     this.casings = [];
     this.grenades = [];
     this.debris = [];
-    this.smokes = [];
-    this.sparks = [];
-    this.explosionLights = [];
-    this.shockwaves = [];
     this.scorches = [];
     this.footprints = [];
+    this.interactiveWorld?.clearAll(this.terrainMesh);
   }
 
   private applyWeatherPreset(): void {
@@ -2244,6 +2360,18 @@ export class FrontlineEngine {
     let hitPos: THREE.Vector3 | null = null;
     let bestD = Infinity;
 
+    const flyingHit = this.interactiveWorld.tryHitFlyingObject(_raycaster, 95);
+    if (flyingHit.hit && flyingHit.actor) {
+      this.hitMarkerTimer = 0.16;
+      this.headshotMarker = false;
+      this.audio.playHitMarker(false);
+      if (flyingHit.downed) {
+        this.dronesDestroyed++;
+        this.xpEarnedSession += 45;
+      }
+      return;
+    }
+
     for (let i = 0; i < this.enemyDrones.length; i++) {
       const ed = this.enemyDrones[i];
       if (ed.dead) continue;
@@ -2641,6 +2769,10 @@ export class FrontlineEngine {
     if (d.hp <= 0) {
       d.destroyed = true;
       d.mesh.visible = false;
+      this.interactiveWorld.recordDestructibleDestroyed(d.id);
+      if (this.isMultiplayer && this.mpClient) {
+        this.mpClient.sendEnvPropDestroyed(d.id);
+      }
 
       if (d.kind === 'crate') {
         if (d.colliderIndex !== undefined) {
@@ -2679,9 +2811,17 @@ export class FrontlineEngine {
     pos: THREE.Vector3,
     radius: number,
     damage: number,
-    canDisableEw = false
+    canDisableEw = false,
+    syncCraterToNet = true
   ): void {
     this.audio.playExplosion(pos, false);
+    this.interactiveWorld.spawnExplosionCraterAndMarks(
+      pos,
+      radius,
+      this.collisions,
+      this.terrainMesh,
+      this.isMultiplayer && syncCraterToNet
+    );
 
     const playerDist = this.playerPos.distanceTo(pos);
     if (playerDist < 52) {
@@ -2690,116 +2830,22 @@ export class FrontlineEngine {
     }
 
     const gy = walkableHeightAt(pos.x, pos.z, pos.y + 1, this.collisions).y;
-    const scorch = new THREE.Mesh(
-      new THREE.PlaneGeometry(radius * 0.78, radius * 0.78),
-      new THREE.MeshBasicMaterial({
-        map: this.textures.scorch,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      })
+    const scorch = this.interactiveWorld.createGroundBlastDecalMesh(
+      pos.x,
+      gy,
+      pos.z,
+      radius * 0.94,
+      0.94
     );
-    scorch.rotation.x = -Math.PI / 2;
-    scorch.position.set(pos.x, gy + 0.04, pos.z);
     this.scene.add(scorch);
     this.scorches.push(scorch);
-    if (this.scorches.length > 18) {
+    if (this.scorches.length > 36) {
       const old = this.scorches.shift()!;
       this.scene.remove(old);
+      old.geometry.dispose();
     }
 
-    const flashLight = new THREE.PointLight(0xff8c36, 13, radius * 3.0, 1.5);
-    flashLight.position.set(pos.x, Math.max(gy + 1.2, pos.y + 0.8), pos.z);
-    this.scene.add(flashLight);
-    this.explosionLights.push({
-      light: flashLight,
-      life: 0,
-      maxLife: 0.36,
-      baseIntensity: 13,
-    });
-
-    const ringGeo = new THREE.RingGeometry(0.45, 0.95, 28);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xffd29a,
-      transparent: true,
-      opacity: 0.75,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.rotation.x = -Math.PI / 2;
-    ringMesh.position.set(pos.x, gy + 0.25, pos.z);
-    this.scene.add(ringMesh);
-    this.shockwaves.push({
-      mesh: ringMesh,
-      life: 0,
-      maxLife: 0.46,
-      maxScale: radius * 1.12,
-    });
-
-    for (let s = 0; s < 16; s++) {
-      if (this.sparks.length > 90) break;
-      const sMat = new THREE.SpriteMaterial({
-        map: this.textures.spark,
-        color: s % 3 === 0 ? 0xffe49e : 0xff7a2e,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const sp = new THREE.Sprite(sMat);
-      sp.position.set(pos.x, pos.y + 0.35, pos.z);
-      sp.scale.setScalar(0.32 + Math.random() * 0.28);
-      this.scene.add(sp);
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 6 + Math.random() * 14;
-      this.sparks.push({
-        sprite: sp,
-        vel: new THREE.Vector3(
-          Math.cos(ang) * spd,
-          5 + Math.random() * 11,
-          Math.sin(ang) * spd
-        ),
-        life: 0,
-        maxLife: 0.55 + Math.random() * 0.55,
-      });
-    }
-
-    for (let i = 0; i < 18; i++) {
-      if (this.smokes.length > 140) break;
-      const isFire = i < 6;
-      const mat = new THREE.SpriteMaterial({
-        map: isFire ? this.textures.spark : this.textures.smoke,
-        color: isFire ? (i % 2 === 0 ? 0xffae42 : 0xff5a1f) : i < 12 ? 0x3b3b38 : 0x565550,
-        transparent: true,
-        opacity: isFire ? 0.94 : 0.85,
-        blending: isFire ? THREE.AdditiveBlending : THREE.NormalBlending,
-        depthWrite: false,
-      });
-      const sprite = new THREE.Sprite(mat);
-      sprite.position.set(
-        pos.x + (Math.random() - 0.5) * 2.6,
-        pos.y + 0.5 + Math.random() * 1.5,
-        pos.z + (Math.random() - 0.5) * 2.6
-      );
-      const startScale = isFire ? 2.6 : 2.1;
-      sprite.scale.setScalar(startScale);
-      this.scene.add(sprite);
-      this.smokes.push({
-        sprite,
-        vel: new THREE.Vector3(
-          (Math.random() - 0.5) * (isFire ? 4.2 : 2.8),
-          (isFire ? 3.5 : 2.4) + Math.random() * 3.0,
-          (Math.random() - 0.5) * (isFire ? 4.2 : 2.8)
-        ),
-        life: 0,
-        maxLife: isFire ? 0.52 + Math.random() * 0.25 : 3.0 + Math.random() * 1.8,
-        startScale,
-        endScale: isFire ? 6.0 : 7.6,
-      });
-    }
+    this.vfxPools.spawnExplosionBurst(pos, gy, radius);
 
     // Radial damage to enemies with blast vector impulse for ragdolls
     this.enemies.forEach((e) => {
@@ -2878,11 +2924,46 @@ export class FrontlineEngine {
       !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
     this.keyLight.castShadow =
       !this.isSoftwareGl && this.settings.graphicsQuality !== 'low';
+    this.interactiveWorld?.setShadowCastingAllowed(
+      !this.isSoftwareGl && this.settings.graphicsQuality !== 'low'
+    );
     if (prevQual !== next.graphicsQuality) {
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
       this.configurePostProcessing(w, h);
     }
+  }
+
+  public selectShovelSoil(soil: SoilType): void {
+    this.interactiveWorld.selectShovelSoil(soil);
+    this.audio.playToggleClick();
+  }
+
+  public selectBuildItem(type: PlaceableObjectType): void {
+    this.interactiveWorld.selectBuildItem(type);
+    this.audio.playToggleClick();
+  }
+
+  public rotateBuildItem(deg = 22.5): void {
+    this.interactiveWorld.rotateBuildPreview(deg);
+    this.audio.playToggleClick();
+  }
+
+  public resetPersistentWorld(): void {
+    this.interactiveWorld.resetPersistentWorld(
+      this.collisions,
+      this.navGrid,
+      this.terrainMesh
+    );
+    if (this.isMultiplayer && this.mpClient) {
+      this.mpClient.sendEnvResetWorld();
+    }
+    this.pushRadio(
+      'ШТАБ',
+      'Инженеры',
+      'Постройки, воронки и изменения ландшафта на секторе сброшены.',
+      'command'
+    );
   }
 
   public setPaused(p: boolean): void {
@@ -3022,15 +3103,51 @@ export class FrontlineEngine {
       if (e.code === 'Digit1' && this.cameraMode === 'fps') this.switchWeapon('rifle');
       else if (e.code === 'Digit2' && this.cameraMode === 'fps') this.switchWeapon('pistol');
       else if (e.code === 'Digit3' && this.cameraMode === 'fps') this.switchWeapon('tablet');
-      else if (e.code === 'KeyB' && this.cameraMode === 'fps') {
-        if (this.activeLoadout.primary !== 'svd') {
+      else if (e.code === 'Digit4' && this.cameraMode === 'fps') this.switchWeapon('shovel');
+      else if (e.code === 'Digit5' && this.cameraMode === 'fps') this.switchWeapon('builder');
+      else if (e.code === 'KeyX' && this.cameraMode === 'fps') {
+        if (this.weaponSlot === 'shovel') {
+          const soil = this.interactiveWorld.cycleShovelSoil();
+          this.audio.playToggleClick();
+          this.pushRadio('Инженер', 'Лопата', `Выбран грунт: ${SOIL_LABELS[soil]}`);
+        } else if (this.weaponSlot === 'builder') {
+          this.interactiveWorld.cycleBuildItem(1);
+          this.audio.playToggleClick();
+        }
+      } else if (e.code === 'KeyB' && this.cameraMode === 'fps') {
+        if (this.weaponSlot === 'shovel') {
+          const rad = this.interactiveWorld.toggleShovelRadius();
+          this.audio.playToggleClick();
+          this.pushRadio('Инженер', 'Лопата', `Радиус выемки грунта: ${rad.toFixed(1)} м`);
+        } else if (this.activeLoadout.primary !== 'svd') {
           this.fireMode = this.fireMode === 'auto' ? 'single' : 'auto';
           this.audio.playReload();
         }
+      } else if (e.code === 'KeyF' && this.cameraMode === 'fps') {
+        this.interactiveWorld.grabOrMoveNearestObject(
+          this.playerPos,
+          this.collisions,
+          this.navGrid
+        );
+      } else if ((e.code === 'KeyU' || e.code === 'Delete') && this.cameraMode === 'fps') {
+        this.interactiveWorld.removeNearestPlacedObject(
+          this.playerPos,
+          this.collisions,
+          this.navGrid
+        );
       } else if (e.code === 'KeyV') this.throwGrenade();
       else if (e.code === 'KeyH') this.useMedkit();
-      else if (e.code === 'KeyR') this.startReload();
-      else if (e.code === 'KeyI') this.startInspect();
+      else if (e.code === 'KeyR') {
+        if (
+          this.cameraMode === 'fps' &&
+          (this.weaponSlot === 'builder' || this.interactiveWorld.carryingPlacedId)
+        ) {
+          this.interactiveWorld.rotateBuildPreview(22.5);
+          this.audio.playToggleClick();
+        } else {
+          this.startReload();
+        }
+      } else if (e.code === 'KeyI') this.startInspect();
       else if (e.code === 'KeyQ' && this.cameraMode !== 'vehicle') this.toggleReconDrone();
       else if (e.code === 'KeyG' && this.cameraMode !== 'vehicle') this.launchFpvDrone();
       else if ((e.code === 'KeyC' || e.code === 'ControlLeft') && this.cameraMode === 'fps') {
@@ -3091,15 +3208,63 @@ export class FrontlineEngine {
         } else if (this.cameraMode === 'vehicle') {
           this.fireVehicleAutocannon();
         } else if (this.cameraMode === 'fps') {
-          this.tryFireWeapon();
-          this.singleShotLocked = true;
+          if (
+            this.interactiveWorld.carryingPhysicsPropId ||
+            this.interactiveWorld.carryingPlacedId ||
+            this.weaponSlot === 'builder'
+          ) {
+            this.interactiveWorld.placeOrDropObject(
+              this.camera,
+              this.playerPos,
+              this.terrainMesh,
+              this.collisions,
+              this.navGrid
+            );
+          } else if (this.weaponSlot === 'shovel') {
+            this.interactiveWorld.useShovel(
+              'dig',
+              this.camera,
+              this.terrainMesh,
+              this.collisions
+            );
+          } else {
+            this.tryFireWeapon();
+            this.singleShotLocked = true;
+          }
         }
       } else if (e.button === 2) {
         if (this.cameraMode === 'recon_drone') {
           this.reconDroneZoom = this.reconDroneZoom === 1 ? 2.5 : 1;
         } else if (this.cameraMode === 'fps') {
-          this.isAiming = true;
+          if (this.weaponSlot === 'shovel') {
+            this.interactiveWorld.useShovel(
+              'fill',
+              this.camera,
+              this.terrainMesh,
+              this.collisions
+            );
+          } else if (
+            this.weaponSlot === 'builder' ||
+            this.interactiveWorld.carryingPlacedId
+          ) {
+            this.interactiveWorld.rotateBuildPreview(45);
+            this.audio.playToggleClick();
+          } else {
+            this.isAiming = true;
+          }
         }
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (this.paused || this.inputBlocked || this.missionEnded) return;
+      if (this.cameraMode === 'fps' && this.weaponSlot === 'builder') {
+        if (e.shiftKey) {
+          this.interactiveWorld.rotateBuildPreview(e.deltaY > 0 ? 22.5 : -22.5);
+        } else {
+          this.interactiveWorld.cycleBuildItem(e.deltaY > 0 ? 1 : -1);
+        }
+        this.audio.playToggleClick();
       }
     };
 
@@ -3128,6 +3293,7 @@ export class FrontlineEngine {
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('wheel', onWheel, { passive: true });
     document.addEventListener('pointerlockchange', onPointerLockChange);
     window.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('resize', onResize);
@@ -3138,6 +3304,7 @@ export class FrontlineEngine {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('wheel', onWheel);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('resize', onResize);
@@ -3188,6 +3355,8 @@ export class FrontlineEngine {
     this.fpRig.rifleGroup.visible = slot === 'rifle';
     this.fpRig.pistolGroup.visible = slot === 'pistol';
     this.fpRig.tabletGroup.visible = slot === 'tablet';
+    this.fpRig.shovelGroup.visible = slot === 'shovel';
+    this.fpRig.builderGroup.visible = slot === 'builder';
     if (slot === 'tablet' && this.cameraMode === 'fps') {
       this.toggleReconDrone();
     }
@@ -3197,6 +3366,8 @@ export class FrontlineEngine {
     if (
       this.cameraMode !== 'fps' ||
       this.weaponSlot === 'tablet' ||
+      this.weaponSlot === 'shovel' ||
+      this.weaponSlot === 'builder' ||
       this.isReloading ||
       this.isAiming ||
       this.grenadeThrowTimer > 0 ||
@@ -3210,7 +3381,14 @@ export class FrontlineEngine {
   }
 
   private startReload(): void {
-    if (this.isReloading || this.weaponSlot === 'tablet') return;
+    if (
+      this.isReloading ||
+      this.weaponSlot === 'tablet' ||
+      this.weaponSlot === 'shovel' ||
+      this.weaponSlot === 'builder'
+    ) {
+      return;
+    }
     const isRifle = this.weaponSlot === 'rifle';
     const primarySpec = PRIMARY_WEAPONS[this.activeLoadout.primary];
     const secondarySpec = SECONDARY_WEAPONS[this.activeLoadout.secondary];
@@ -3233,6 +3411,8 @@ export class FrontlineEngine {
       (this.isMultiplayer && !this.mpAlive) ||
       this.cameraMode !== 'fps' ||
       this.weaponSlot === 'tablet' ||
+      this.weaponSlot === 'shovel' ||
+      this.weaponSlot === 'builder' ||
       this.isReloading ||
       this.grenadeThrowTimer > 0 ||
       this.medkitAnimTimer > 0
@@ -3346,6 +3526,19 @@ export class FrontlineEngine {
       }
     }
 
+    // 1b. Check interactive flying objects (Geran, Recon Wing, Cargo Glider)
+    const flyingHit = this.interactiveWorld.tryHitFlyingObject(_raycaster, weaponDmg);
+    if (flyingHit.hit) {
+      this.hitMarkerTimer = 0.18;
+      this.headshotMarker = false;
+      this.audio.playHitMarker(false);
+      if (flyingHit.downed) {
+        this.dronesDestroyed++;
+        this.xpEarnedSession += 45;
+      }
+      return;
+    }
+
     // 2. Check enemy soldiers
     let bestEnemy: EnemyActor | null = null;
     let bestDist = Infinity;
@@ -3454,52 +3647,25 @@ export class FrontlineEngine {
       this.hitMarkerTimer = 0.18;
       this.headshotMarker = isHeadshot;
       this.audio.playHitMarker(isHeadshot);
+    } else if (this.interactiveWorld.tryBulletHitPhysicsProp(_raycaster, _v1)) {
+      this.hitMarkerTimer = 0.1;
+      this.headshotMarker = false;
     } else if (wallHits.length > 0 && wallHits[0].distance < weaponRange) {
       const pt = wallHits[0].point;
       this.audio.playBulletImpact(pt);
-      if (this.smokes.length < 140) {
-        const sp = new THREE.Sprite(
-          new THREE.SpriteMaterial({
-            map: this.textures.smoke,
-            color: 0xc9bfa8,
-            transparent: true,
-            opacity: 0.58,
-            depthWrite: false,
-          })
-        );
-        sp.position.copy(pt);
-        sp.scale.setScalar(0.32);
-        this.scene.add(sp);
-        this.smokes.push({
-          sprite: sp,
-          vel: new THREE.Vector3(0, 0.9, 0),
-          life: 0,
-          maxLife: 0.4,
-          startScale: 0.3,
-          endScale: 0.95,
-        });
-      }
-
-      if (this.sparks.length < 90) {
-        const sparkMat = new THREE.SpriteMaterial({
-          map: this.textures.spark,
-          color: 0xffc966,
-          transparent: true,
-          opacity: 0.9,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const spark = new THREE.Sprite(sparkMat);
-        spark.position.copy(pt);
-        spark.scale.setScalar(0.35);
-        this.scene.add(spark);
-        this.sparks.push({
-          sprite: spark,
-          vel: new THREE.Vector3((Math.random() - 0.5) * 4, 2 + Math.random() * 2, (Math.random() - 0.5) * 4),
-          life: 0,
-          maxLife: 0.16,
-        });
-      }
+      this.vfxPools.spawnSmoke(pt.x, pt.y, pt.z, 0, 0.9, 0, 0xc9bfa8, 0.3, 0.95, 0.4, 0.58, 0.1, 0);
+      this.vfxPools.spawnSpark(
+        pt.x,
+        pt.y,
+        pt.z,
+        (Math.random() - 0.5) * 4,
+        2 + Math.random() * 2,
+        (Math.random() - 0.5) * 4,
+        0xffc966,
+        0.35,
+        0.16,
+        0.9
+      );
     }
   }
 
@@ -3536,28 +3702,21 @@ export class FrontlineEngine {
     enemy.alertTimer = 18;
     enemy.flinchTimer = 0.25;
 
-    if (this.smokes.length < 140) {
-      const puff = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: this.textures.smoke,
-          color: 0x802b24,
-          transparent: true,
-          opacity: 0.72,
-          depthWrite: false,
-        })
-      );
-      puff.position.copy(enemy.pos).add(new THREE.Vector3(0, 1.2, 0));
-      puff.scale.setScalar(0.5);
-      this.scene.add(puff);
-      this.smokes.push({
-        sprite: puff,
-        vel: new THREE.Vector3(0, 0.7, 0),
-        life: 0,
-        maxLife: 0.45,
-        startScale: 0.4,
-        endScale: 1.1,
-      });
-    }
+    this.vfxPools.spawnSmoke(
+      enemy.pos.x,
+      enemy.pos.y + 1.2,
+      enemy.pos.z,
+      0,
+      0.7,
+      0,
+      0x802b24,
+      0.4,
+      1.1,
+      0.45,
+      0.72,
+      0.1,
+      0
+    );
 
     if (enemy.hp <= 0) {
       enemy.dead = true;
@@ -3718,6 +3877,52 @@ export class FrontlineEngine {
 
   private updateSimulation(dt: number): void {
     this.windUniforms.uTime.value = this.elapsed;
+    const interactors = this.windUniforms.uInteractors?.value;
+    if (interactors && interactors.length > 0) {
+      let slot = 0;
+      const focusPos = this.activeVehicle ? this.activeVehicle.pos : this.playerPos;
+      interactors[slot++].set(focusPos.x, focusPos.y, focusPos.z, this.activeVehicle ? 2.25 : 1.45);
+      for (let i = 0; i < this.squad.length && slot < interactors.length; i++) {
+        const s = this.squad[i];
+        if (s.state !== 'DOWNED') {
+          interactors[slot++].set(s.pos.x, s.pos.y, s.pos.z, 1.15);
+        }
+      }
+      if (this.isMultiplayer) {
+        this.remotePlayers.forEach((rp) => {
+          if (slot < interactors.length && rp.alive) {
+            const dx = rp.pos.x - focusPos.x;
+            const dz = rp.pos.z - focusPos.z;
+            if (dx * dx + dz * dz < 45 * 45) {
+              interactors[slot++].set(rp.pos.x, rp.pos.y, rp.pos.z, 1.15);
+            }
+          }
+        });
+      }
+      for (let i = 0; i < this.enemies.length && slot < interactors.length; i++) {
+        const e = this.enemies[i];
+        if (!e.dead) {
+          const dx = e.pos.x - focusPos.x;
+          const dz = e.pos.z - focusPos.z;
+          if (dx * dx + dz * dz < 45 * 45) {
+            interactors[slot++].set(e.pos.x, e.pos.y, e.pos.z, 1.1);
+          }
+        }
+      }
+      for (let i = 0; i < this.vehicles.length && slot < interactors.length; i++) {
+        const v = this.vehicles[i];
+        if (v !== this.activeVehicle) {
+          const dx = v.pos.x - focusPos.x;
+          const dz = v.pos.z - focusPos.z;
+          if (dx * dx + dz * dz < 48 * 48) {
+            interactors[slot++].set(v.pos.x, v.pos.y, v.pos.z, 2.35);
+          }
+        }
+      }
+      while (slot < interactors.length) {
+        interactors[slot++].set(0, 0, 0, 0);
+      }
+    }
     this.skyDome.uniforms.uTime.value = this.elapsed;
     this.skyDome.mesh.position.copy(this.camera.position);
 
@@ -3740,30 +3945,22 @@ export class FrontlineEngine {
       this.wreckSmokeTimer = 0.28;
       for (let i = 0; i < this.wreckPositions.length; i++) {
         const wp = this.wreckPositions[i];
-        if (wp.distanceTo(this.camera.position) < 135 && this.smokes.length < 130) {
-          const mat = new THREE.SpriteMaterial({
-            map: this.textures.smoke,
-            color: 0x262624,
-            transparent: true,
-            opacity: 0.52,
-            depthWrite: false,
-          });
-          const sp = new THREE.Sprite(mat);
-          sp.position.set(
+        if (wp.distanceTo(this.camera.position) < 135) {
+          this.vfxPools.spawnSmoke(
             wp.x + (Math.random() - 0.5) * 0.7,
             wp.y + 0.2,
-            wp.z + (Math.random() - 0.5) * 0.7
+            wp.z + (Math.random() - 0.5) * 0.7,
+            this.windUniforms.uWind.value * 0.65,
+            2.2 + Math.random() * 0.9,
+            0.3,
+            0x262624,
+            0.95,
+            4.8,
+            3.6,
+            0.52,
+            0.12,
+            0
           );
-          sp.scale.setScalar(0.95);
-          this.scene.add(sp);
-          this.smokes.push({
-            sprite: sp,
-            vel: new THREE.Vector3(this.windUniforms.uWind.value * 0.65, 2.2 + Math.random() * 0.9, 0.3),
-            life: 0,
-            maxLife: 3.6,
-            startScale: 0.95,
-            endScale: 4.8,
-          });
         }
       }
     }
@@ -3792,31 +3989,23 @@ export class FrontlineEngine {
       );
       this.heliModel.mainRotor.rotation.y += dt * 26;
       this.heliModel.tailRotor.rotation.x += dt * 38;
-      if (this.heliApproachProgress > 0.65 && Math.random() < dt * 7 && this.smokes.length < 130) {
-        const dustMat = new THREE.SpriteMaterial({
-          map: this.textures.smoke,
-          color: 0xdce4eb,
-          transparent: true,
-          opacity: 0.36,
-          depthWrite: false,
-        });
-        const sp = new THREE.Sprite(dustMat);
+      if (this.heliApproachProgress > 0.65 && Math.random() < dt * 7) {
         const ang = Math.random() * Math.PI * 2;
-        sp.position.set(
+        this.vfxPools.spawnSmoke(
           this.evacFlarePos.x + Math.cos(ang) * 3.2,
           this.evacFlarePos.y + 0.35,
-          this.evacFlarePos.z + Math.sin(ang) * 3.2
+          this.evacFlarePos.z + Math.sin(ang) * 3.2,
+          Math.cos(ang) * 4.5,
+          0.85,
+          Math.sin(ang) * 4.5,
+          0xdce4eb,
+          1.2,
+          3.4,
+          1.1,
+          0.36,
+          0.4,
+          0
         );
-        sp.scale.setScalar(1.2);
-        this.scene.add(sp);
-        this.smokes.push({
-          sprite: sp,
-          vel: new THREE.Vector3(Math.cos(ang) * 4.5, 0.85, Math.sin(ang) * 4.5),
-          life: 0,
-          maxLife: 1.1,
-          startScale: 1.2,
-          endScale: 3.4,
-        });
       }
     }
 
@@ -3832,35 +4021,23 @@ export class FrontlineEngine {
     }
 
     this.evacSmokeTimer -= dt;
-    if (
-      this.evacSmokeTimer <= 0 &&
-      this.mission.mapId === 'alpine_base' &&
-      this.smokes.length < 130
-    ) {
+    if (this.evacSmokeTimer <= 0 && this.mission.mapId === 'alpine_base') {
       this.evacSmokeTimer = 0.25;
-      const mat = new THREE.SpriteMaterial({
-        map: this.textures.smoke,
-        color: 0x45c468,
-        transparent: true,
-        opacity: 0.65,
-        depthWrite: false,
-      });
-      const sp = new THREE.Sprite(mat);
-      sp.position.set(
+      this.vfxPools.spawnSmoke(
         this.evacFlarePos.x + (Math.random() - 0.5) * 0.8,
         this.evacFlarePos.y + 0.4,
-        this.evacFlarePos.z + (Math.random() - 0.5) * 0.8
+        this.evacFlarePos.z + (Math.random() - 0.5) * 0.8,
+        0.45,
+        2.2,
+        0.2,
+        0x45c468,
+        0.8,
+        4.5,
+        3.2,
+        0.65,
+        0.1,
+        0
       );
-      sp.scale.setScalar(0.9);
-      this.scene.add(sp);
-      this.smokes.push({
-        sprite: sp,
-        vel: new THREE.Vector3(0.45, 2.2, 0.2),
-        life: 0,
-        maxLife: 3.2,
-        startScale: 0.8,
-        endScale: 4.5,
-      });
     }
 
     this.ewZones.forEach((ez) => {
@@ -4015,10 +4192,30 @@ export class FrontlineEngine {
     this.updateCasings(dt);
     this.updateGrenades(dt);
     this.updateDebris(dt);
-    this.updateSmokes(dt);
-    this.updateVfx(dt);
+    this.vfxPools.update(
+      dt,
+      this.collisions,
+      walkableHeightAt,
+      this.renderer.domElement.clientHeight || window.innerHeight || 900
+    );
     this.updateLivingWorld(dt);
     this.updateSteelTargets(dt);
+    this.interactiveWorld.update(
+      dt,
+      this.elapsed,
+      this.camera,
+      this.playerPos,
+      this.collisions,
+      this.terrainMesh
+    );
+    this.interactiveWorld.updateBuildPreview(
+      this.cameraMode === 'fps' &&
+        (this.weaponSlot === 'builder' || Boolean(this.interactiveWorld.carryingPlacedId)),
+      this.camera,
+      this.playerPos,
+      this.terrainMesh,
+      this.collisions
+    );
     this.updateInteractions(dt);
     if (!this.isMultiplayer) {
       if (this.gameMode === 'campaign' || this.gameMode === 'multi_stage') {
@@ -4050,14 +4247,15 @@ export class FrontlineEngine {
       _up,
       this.windUniforms.uWind.value * 0.5,
       rainInt,
-      this.mission.mapId === 'forest_frontier',
+      isForestBeltAt(this.playerPos.x, this.playerPos.z, this.mission.mapId),
       activeEw,
       this.cameraMode === 'recon_drone' || this.cameraMode === 'fpv_drone',
       this.cameraMode === 'recon_drone' ? this.reconDroneVel.length() : 12,
       nearestED,
       heliActive ? this.heliModel.root.position : null,
       this.elapsed,
-      riverProx
+      riverProx,
+      this.activeTimeOfDay === 'night'
     );
 
     if (this.cameraMode === 'vehicle' && this.activeVehicle) {
@@ -4238,18 +4436,33 @@ export class FrontlineEngine {
     this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 11, dt);
 
     const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+    this.foliageRustleCooldown = Math.max(0, this.foliageRustleCooldown - dt);
     let bobY = 0;
     if (horizSpeed > 0.6 && this.onGround) {
       const rate = wantsSprint ? 12.5 : 8.5;
       this.stridePhase += dt * rate;
       bobY = Math.sin(this.stridePhase * 2) * (wantsSprint ? 0.045 : 0.025);
+      const surf = surfaceTypeAt(this.playerPos.x, this.playerPos.z, floor.surface, this.mission.mapId);
+      if (
+        horizSpeed > 1.25 &&
+        (surf === 'forest' || surf === 'grass') &&
+        this.foliageRustleCooldown <= 0
+      ) {
+        this.foliageRustleCooldown = wantsSprint ? 0.34 : 0.52;
+        this.audio.playFoliageRustle(Math.min(1, horizSpeed / 7.5));
+      }
       if (Math.floor(this.stridePhase / Math.PI) !== Math.floor(this.lastStepPhase / Math.PI)) {
-        const surf = surfaceTypeAt(this.playerPos.x, this.playerPos.z, floor.surface, this.mission.mapId);
         this.audio.playFootstep(surf, wantsSprint);
 
         if (
           !floor.surface &&
-          (surf === 'snow' || surf === 'dirt' || surf === 'forest' || surf === 'rubble') &&
+          (surf === 'snow' ||
+            surf === 'dirt' ||
+            surf === 'sand' ||
+            surf === 'mud' ||
+            surf === 'forest' ||
+            surf === 'grass' ||
+            surf === 'rubble') &&
           this.playerPos.distanceTo(this.lastFootprintPos) > 0.72
         ) {
           this.lastFootprintPos.copy(this.playerPos);
@@ -4264,7 +4477,7 @@ export class FrontlineEngine {
           fp.rotation.y = this.playerYaw;
           this.scene.add(fp);
           this.footprints.push(fp);
-          if (this.footprints.length > 44) {
+          if (this.footprints.length > 72) {
             const oldFp = this.footprints.shift()!;
             this.scene.remove(oldFp);
           }
@@ -4317,15 +4530,26 @@ export class FrontlineEngine {
     this.fpRig.pistolSlide.position.z = -0.34 + this.boltKick * 0.045;
     this.fpRig.laserBeam.visible = this.weaponSlot === 'rifle' && this.isAiming && !this.isReloading;
 
+    if (this.interactiveWorld.shovelSwingTimer > 0) {
+      this.interactiveWorld.shovelSwingTimer = Math.max(
+        0,
+        this.interactiveWorld.shovelSwingTimer - dt
+      );
+    }
+
     // Medkit bandaging swing animation
     if (this.medkitAnimTimer > 0) {
       this.fpRig.medkitGroup.position.y = Math.sin((this.medkitAnimTimer / 0.9) * Math.PI) * 0.14;
       this.fpRig.medkitGroup.rotation.z = -0.25 + Math.cos(this.elapsed * 14) * 0.12;
       this.fpRig.rifleGroup.visible = false;
       this.fpRig.pistolGroup.visible = false;
+      this.fpRig.shovelGroup.visible = false;
+      this.fpRig.builderGroup.visible = false;
     } else {
       this.fpRig.rifleGroup.visible = this.weaponSlot === 'rifle';
       this.fpRig.pistolGroup.visible = this.weaponSlot === 'pistol';
+      this.fpRig.shovelGroup.visible = this.weaponSlot === 'shovel';
+      this.fpRig.builderGroup.visible = this.weaponSlot === 'builder';
     }
 
     if (this.isReloading && this.weaponSlot === 'rifle') {
@@ -4352,6 +4576,10 @@ export class FrontlineEngine {
         ? this.fpRig.rifleGroup
         : this.weaponSlot === 'pistol'
         ? this.fpRig.pistolGroup
+        : this.weaponSlot === 'shovel'
+        ? this.fpRig.shovelGroup
+        : this.weaponSlot === 'builder'
+        ? this.fpRig.builderGroup
         : this.fpRig.tabletGroup;
 
     if (this.inspectTimer > 0) {
@@ -4361,13 +4589,23 @@ export class FrontlineEngine {
       this.inspectTimer > 0
         ? Math.sin((1 - this.inspectTimer / this.inspectDuration) * Math.PI)
         : 0;
+    const digSwing =
+      this.weaponSlot === 'shovel' && this.interactiveWorld.shovelSwingTimer > 0
+        ? Math.sin((this.interactiveWorld.shovelSwingTimer / 0.34) * Math.PI)
+        : 0;
 
-    const sprintingPose = this.isSprinting && !this.isReloading && this.weaponSlot !== 'tablet';
+    const isUtilitySlot =
+      this.weaponSlot === 'tablet' || this.weaponSlot === 'shovel' || this.weaponSlot === 'builder';
+    const sprintingPose = this.isSprinting && !this.isReloading && !isUtilitySlot;
     const baseX =
       (this.isAiming
         ? 0
         : this.weaponSlot === 'tablet'
         ? 0
+        : this.weaponSlot === 'shovel'
+        ? 0.24 - digSwing * 0.14
+        : this.weaponSlot === 'builder'
+        ? 0.22
         : sprintingPose
         ? 0.14
         : 0.21) -
@@ -4379,11 +4617,15 @@ export class FrontlineEngine {
           : -0.045
         : this.weaponSlot === 'tablet'
         ? -0.06
+        : this.weaponSlot === 'shovel'
+        ? -0.24 - digSwing * 0.16
+        : this.weaponSlot === 'builder'
+        ? -0.18
         : sprintingPose
         ? -0.275
         : -0.215) +
       inspectBlend * 0.055;
-    const baseZ = (this.isAiming ? 0.02 : -0.08) + inspectBlend * 0.07;
+    const baseZ = (this.isAiming ? 0.02 : -0.08) + inspectBlend * 0.07 - digSwing * 0.26;
 
     const reloadDip = this.isReloading
       ? Math.sin((this.reloadTimer / this.reloadTotalTime) * Math.PI) * 0.14
@@ -4412,19 +4654,22 @@ export class FrontlineEngine {
     );
     activeGroup.rotation.x = THREE.MathUtils.damp(
       activeGroup.rotation.x,
-      this.recoilPitch * 1.5 - (this.isReloading ? 0.32 : sprintingPose ? 0.26 : 0) + inspectBlend * 0.14,
+      this.recoilPitch * 1.5 -
+        (this.isReloading ? 0.32 : sprintingPose ? 0.26 : 0) +
+        inspectBlend * 0.14 -
+        digSwing * 0.85,
       14,
       dt
     );
     activeGroup.rotation.y = THREE.MathUtils.damp(
       activeGroup.rotation.y,
-      (sprintingPose ? 0.42 : this.isReloading ? 0.22 : 0) - inspectBlend * 0.52,
+      (sprintingPose ? 0.42 : this.isReloading ? 0.22 : 0) - inspectBlend * 0.52 + digSwing * 0.35,
       12,
       dt
     );
     activeGroup.rotation.z = THREE.MathUtils.damp(
       activeGroup.rotation.z,
-      (sprintingPose ? 0.16 : 0) + inspectBlend * 0.28,
+      (sprintingPose ? 0.16 : 0) + inspectBlend * 0.28 + digSwing * 0.22,
       12,
       dt
     );
@@ -5317,27 +5562,22 @@ export class FrontlineEngine {
       tr.mesh.position.copy(tr.pos);
       const gy = walkableHeightAt(tr.pos.x, tr.pos.z, tr.pos.y + 0.4, this.collisions).y;
       if (tr.life <= 0 || tr.pos.y <= gy) {
-        if (tr.pos.y <= gy && this.smokes.length < 130) {
-          const sp = new THREE.Sprite(
-            new THREE.SpriteMaterial({
-              map: this.textures.smoke,
-              color: 0x9b927d,
-              transparent: true,
-              opacity: 0.45,
-              depthWrite: false,
-            })
+        if (tr.pos.y <= gy) {
+          this.vfxPools.spawnSmoke(
+            tr.pos.x,
+            gy + 0.15,
+            tr.pos.z,
+            0,
+            0.9,
+            0,
+            0x9b927d,
+            0.35,
+            0.95,
+            0.4,
+            0.45,
+            0.1,
+            0
           );
-          sp.position.set(tr.pos.x, gy + 0.15, tr.pos.z);
-          sp.scale.setScalar(0.35);
-          this.scene.add(sp);
-          this.smokes.push({
-            sprite: sp,
-            vel: new THREE.Vector3(0, 0.9, 0),
-            life: 0,
-            maxLife: 0.4,
-            startScale: 0.35,
-            endScale: 0.95,
-          });
         }
         this.scene.remove(tr.mesh);
         this.tracers.splice(i, 1);
@@ -5402,76 +5642,6 @@ export class FrontlineEngine {
       db.mesh.rotation.x += db.rotVel.x * dt;
       db.mesh.rotation.y += db.rotVel.y * dt;
       db.mesh.rotation.z += db.rotVel.z * dt;
-    }
-  }
-
-  private updateSmokes(dt: number): void {
-    for (let i = this.smokes.length - 1; i >= 0; i--) {
-      const sm = this.smokes[i];
-      sm.life += dt;
-      if (sm.life >= sm.maxLife) {
-        this.scene.remove(sm.sprite);
-        sm.sprite.material.dispose();
-        this.smokes.splice(i, 1);
-        continue;
-      }
-      const t = sm.life / sm.maxLife;
-      sm.sprite.position.addScaledVector(sm.vel, dt);
-      const s = THREE.MathUtils.lerp(sm.startScale, sm.endScale, t);
-      sm.sprite.scale.setScalar(s);
-      sm.sprite.material.opacity = (1 - t) * 0.65;
-    }
-  }
-
-  private updateVfx(dt: number): void {
-    for (let i = this.explosionLights.length - 1; i >= 0; i--) {
-      const el = this.explosionLights[i];
-      el.life += dt;
-      if (el.life >= el.maxLife) {
-        this.scene.remove(el.light);
-        this.explosionLights.splice(i, 1);
-      } else {
-        const k = 1 - el.life / el.maxLife;
-        el.light.intensity = el.baseIntensity * k * k;
-      }
-    }
-
-    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
-      const sw = this.shockwaves[i];
-      sw.life += dt;
-      if (sw.life >= sw.maxLife) {
-        this.scene.remove(sw.mesh);
-        sw.mesh.geometry.dispose();
-        (sw.mesh.material as THREE.Material).dispose();
-        this.shockwaves.splice(i, 1);
-      } else {
-        const t = sw.life / sw.maxLife;
-        const scale = THREE.MathUtils.lerp(0.6, sw.maxScale, Math.sqrt(t));
-        sw.mesh.scale.setScalar(scale);
-        (sw.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.72;
-      }
-    }
-
-    for (let i = this.sparks.length - 1; i >= 0; i--) {
-      const sp = this.sparks[i];
-      sp.life += dt;
-      if (sp.life >= sp.maxLife) {
-        this.scene.remove(sp.sprite);
-        sp.sprite.material.dispose();
-        this.sparks.splice(i, 1);
-        continue;
-      }
-      sp.vel.y -= 20 * dt;
-      sp.sprite.position.addScaledVector(sp.vel, dt);
-      const gy = walkableHeightAt(sp.sprite.position.x, sp.sprite.position.z, sp.sprite.position.y + 0.3, this.collisions).y;
-      if (sp.sprite.position.y < gy + 0.08) {
-        sp.sprite.position.y = gy + 0.08;
-        sp.vel.y = Math.abs(sp.vel.y) * 0.42;
-        sp.vel.x *= 0.65;
-        sp.vel.z *= 0.65;
-      }
-      const k = 1 - sp.life / sp.maxLife;
-      sp.sprite.material.opacity = k;
     }
   }
 
@@ -5728,7 +5898,7 @@ export class FrontlineEngine {
     this.randomEventTimer -= dt;
     if (this.randomEventTimer <= 0) {
       this.randomEventTimer = 28 + Math.random() * 14;
-      const roll = Math.floor(Math.random() * 4);
+      const roll = Math.floor(Math.random() * 5);
       if (roll === 0) {
         const dropX = THREE.MathUtils.clamp(
           this.playerPos.x + (Math.random() - 0.5) * 28,
@@ -5765,6 +5935,11 @@ export class FrontlineEngine {
         this.spawnEnemyWave({ count: 0, centerX: fx, centerZ: fz, spread: 8, includeFpv: true });
         this.activeEventBanner = 'Внимание: воздушная тревога FPV-дронов';
         this.eventBannerTimer = 5.5;
+      } else if (roll === 3 && !this.isMultiplayer) {
+        if (this.interactiveWorld.spawnOverflightEvent(this.playerPos)) {
+          this.activeEventBanner = 'Радар: зафиксирован пролёт БПЛА «Герань»';
+          this.eventBannerTimer = 5.5;
+        }
       } else if (this.gameMode === 'freeroam' || this.gameMode === 'survival') {
         const weathers: WeatherMode[] = ['clear', 'mist', 'overcast', 'rain', 'storm'];
         this.activeWeather = weathers[Math.floor(Math.random() * weathers.length)];
@@ -6123,6 +6298,47 @@ export class FrontlineEngine {
         }
         return;
       }
+    }
+
+    // Interactive crashed flying objects (salvage telemetry / loot)
+    const nearWreck = this.interactiveWorld.findNearestCollectibleWreck(this.playerPos, 3.8);
+    if (nearWreck) {
+      this.interactTargetLabel = `[E] Забрать блок и трофеи: ${nearWreck.callsign}`;
+      if (ePressed) {
+        this.interactiveWorld.collectWreckage(nearWreck, this.isMultiplayer);
+        this.keys.delete('KeyE');
+      }
+      return;
+    }
+
+    // Interactive placed lights / camp generators / campfire / lantern props
+    const nearPowerObj = this.interactiveWorld.findNearestPlacedObject(this.playerPos, 3.6, true);
+    const nearAnyObj = nearPowerObj ?? this.interactiveWorld.findNearestPlacedObject(this.playerPos, 3.8, false);
+    const nearPhysProp = this.interactiveWorld.findNearestPhysicsProp(this.playerPos, 2.7);
+    if (nearPowerObj) {
+      const meta = getPlaceableMeta(nearPowerObj.data.type);
+      this.interactTargetLabel = `[E] ${nearPowerObj.data.poweredOn ? 'Выключить' : 'Включить'} ${meta.shortLabel} · [F] Переместить · [U] Убрать`;
+      if (ePressed) {
+        this.interactiveWorld.toggleNearestLightOrDevice(this.playerPos);
+        this.keys.delete('KeyE');
+      }
+      return;
+    }
+    if (nearPhysProp) {
+      this.interactTargetLabel =
+        nearPhysProp.state.kind === 'lantern_prop'
+          ? `[E] ${nearPhysProp.state.lit ? 'Потушить' : 'Зажечь'} ${nearPhysProp.label} · [F] Взять в руки`
+          : `[F] Поднять предмет: ${nearPhysProp.label}`;
+      if (ePressed && nearPhysProp.state.kind === 'lantern_prop') {
+        this.interactiveWorld.toggleNearestLightOrDevice(this.playerPos);
+        this.keys.delete('KeyE');
+      }
+      return;
+    }
+    if (nearAnyObj) {
+      const meta = getPlaceableMeta(nearAnyObj.data.type);
+      this.interactTargetLabel = `${meta.shortLabel}: [F] Переместить · [U] Разобрать`;
+      return;
     }
 
     const canExtractNow =
@@ -6530,6 +6746,37 @@ export class FrontlineEngine {
       }
     });
 
+    const flyingStatuses = this.interactiveWorld.getFlyingObjectStatuses(this.playerPos);
+    flyingStatuses.forEach((fo) => {
+      markers.push({
+        id: fo.id,
+        type: fo.state === 'crashed' ? 'wreckage' : 'flying_object',
+        x: fo.x,
+        z: fo.z,
+        label: fo.callsign,
+      });
+    });
+    this.interactiveWorld.placedObjects.forEach((po) => {
+      markers.push({
+        id: po.data.id,
+        type: 'camp_object',
+        x: po.data.x,
+        z: po.data.z,
+      });
+    });
+    const terrainMods = getTerrainModifications();
+    terrainMods.forEach((tm) => {
+      if (tm.op === 'crater') {
+        markers.push({
+          id: tm.id,
+          type: 'crater',
+          x: tm.x,
+          z: tm.z,
+          radius: tm.radius,
+        });
+      }
+    });
+
     const primaryObj = objectives.find((o) => !o.completed && !o.optional) ?? objectives[0];
     if (primaryObj) {
       markers.push({
@@ -6684,6 +6931,16 @@ export class FrontlineEngine {
       mpPlayers: this.mpRoom?.players ?? [],
       mpKillfeed: this.mpKillfeed,
       mpChatMessages: this.mpChatMessages,
+      shovelSoil: this.interactiveWorld.shovelSoil,
+      shovelRadius: this.interactiveWorld.shovelRadius,
+      buildItem: this.interactiveWorld.getSelectedBuildType(),
+      buildRotationDeg: Math.round((this.interactiveWorld.buildRotation * 180) / Math.PI) % 360,
+      buildValid: this.interactiveWorld.buildValid,
+      carryingItemLabel: this.interactiveWorld.getCarryingLabel(),
+      flyingObjects: flyingStatuses,
+      placedObjectsCount: this.interactiveWorld.placedObjects.length,
+      cratersCount: terrainMods.filter((t) => t.op === 'crater').length,
+      terrainEditsCount: terrainMods.length,
     });
   }
 
@@ -6695,6 +6952,8 @@ export class FrontlineEngine {
     this.cleanupListeners();
     this.audio.dispose();
     this.clearDynamicEntities();
+    this.interactiveWorld?.dispose();
+    this.vfxPools?.dispose();
     if (this.terrainMesh) {
       this.scene.remove(this.terrainMesh);
       this.terrainMesh.geometry.dispose();

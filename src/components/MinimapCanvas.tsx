@@ -418,6 +418,50 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({
         ctx.beginPath();
         ctx.arc(mx, my, 4.5, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (m.type === 'crater') {
+        const rPx = Math.max(2.5, (m.radius ?? 2) * pxPerMeter);
+        ctx.fillStyle = 'rgba(26, 20, 16, 0.72)';
+        ctx.strokeStyle = 'rgba(138, 112, 86, 0.65)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(mx, my, rPx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (m.type === 'camp_object') {
+        ctx.fillStyle = '#9ee493';
+        ctx.fillRect(mx - 2.5, my - 2.5, 5, 5);
+        ctx.strokeStyle = '#0c110e';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(mx - 2.5, my - 2.5, 5, 5);
+      } else if (m.type === 'wreckage') {
+        ctx.fillStyle = '#f2c94c';
+        ctx.beginPath();
+        ctx.arc(mx, my, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#14110a';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        if (fullMap && m.label) {
+          ctx.fillStyle = '#f6dc8d';
+          ctx.font = '10px "Public Sans", sans-serif';
+          ctx.fillText(m.label, mx + 6, my + 3);
+        }
+      } else if (m.type === 'flying_object') {
+        ctx.strokeStyle = '#ffb347';
+        ctx.fillStyle = 'rgba(255, 179, 71, 0.28)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(mx, my - 6);
+        ctx.lineTo(mx + 5, my + 4);
+        ctx.lineTo(mx - 5, my + 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        if (fullMap && m.label) {
+          ctx.fillStyle = '#ffd18c';
+          ctx.font = '10px "JetBrains Mono", monospace';
+          ctx.fillText(m.label, mx + 7, my + 3);
+        }
       }
     });
 

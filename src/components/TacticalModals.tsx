@@ -248,6 +248,8 @@ export const TacticalMapModal: React.FC<TacticalMapModalProps> = ({
                 <div>Янтарные рамки — Техника</div>
                 <div>Зелёные круги — Выжившие / Разведка</div>
                 <div>Зелёный крест — Точка сбора отряда</div>
+                <div>Оранжевые маркеры — «Герань» и БПЛА</div>
+                <div>Зелёные квадраты — Постройки лагеря</div>
               </div>
             </div>
           </div>
@@ -269,6 +271,7 @@ interface PauseModalProps {
   isMultiplayer?: boolean;
   onResume: () => void;
   onRestart: () => void;
+  onResetWorld?: () => void;
   onOpenSettings: () => void;
   onExitToMenu: () => void;
   onLeaveServer?: () => void;
@@ -279,6 +282,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   isMultiplayer = false,
   onResume,
   onRestart,
+  onResetWorld,
   onOpenSettings,
   onExitToMenu,
   onLeaveServer,
@@ -306,6 +310,15 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             >
               <RotateCcw className="h-4 w-4" />
               <span>Начать заново</span>
+            </button>
+          )}
+          {onResetWorld && (
+            <button
+              onClick={onResetWorld}
+              className="flex items-center justify-center gap-2 border border-amber-500/35 bg-[#201b10] py-2.5 text-sm font-medium text-amber-200 hover:bg-[#2c2414] transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>Сбросить постройки и ландшафт</span>
             </button>
           )}
           <button

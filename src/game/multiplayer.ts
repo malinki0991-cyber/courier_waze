@@ -12,10 +12,14 @@ import {
   type TeamId,
 } from '../shared/multiplayer';
 import {
+  BuildingDamageMark,
+  PhysicsPropState,
+  PlacedWorldObject,
   PlayerLoadout,
   PlayerStance,
   PrimaryWeaponId,
   SecondaryWeaponId,
+  TerrainModification,
   WeaponSlot,
 } from './types';
 
@@ -44,6 +48,17 @@ export interface MultiplayerEvents {
   onPlayerRespawned: (msg: Extract<ServerWsMessage, { type: 'player_respawned' }>) => void;
   onDoorUpdated: (msg: Extract<ServerWsMessage, { type: 'door_updated' }>) => void;
   onPickupUpdated: (msg: Extract<ServerWsMessage, { type: 'pickup_updated' }>) => void;
+  onEnvObjectPlaced: (msg: Extract<ServerWsMessage, { type: 'env_object_placed' }>) => void;
+  onEnvObjectMoved: (msg: Extract<ServerWsMessage, { type: 'env_object_moved' }>) => void;
+  onEnvObjectRemoved: (msg: Extract<ServerWsMessage, { type: 'env_object_removed' }>) => void;
+  onEnvPowerToggled: (msg: Extract<ServerWsMessage, { type: 'env_power_toggled' }>) => void;
+  onEnvTerrainModded: (msg: Extract<ServerWsMessage, { type: 'env_terrain_modded' }>) => void;
+  onEnvBuildingDamaged: (msg: Extract<ServerWsMessage, { type: 'env_building_damaged' }>) => void;
+  onEnvPropDestroyedSync: (msg: Extract<ServerWsMessage, { type: 'env_prop_destroyed_sync' }>) => void;
+  onEnvPhysicsPropSynced: (msg: Extract<ServerWsMessage, { type: 'env_physics_prop_synced' }>) => void;
+  onEnvFlyingSynced: (msg: Extract<ServerWsMessage, { type: 'env_flying_synced' }>) => void;
+  onEnvFlyingCollected: (msg: Extract<ServerWsMessage, { type: 'env_flying_collected' }>) => void;
+  onEnvWorldReset: (msg: Extract<ServerWsMessage, { type: 'env_world_reset' }>) => void;
   onChatMessage: (msg: ChatMessagePayload) => void;
   onFriendInvite: (invite: FriendInviteNotification) => void;
   onWebRtcSignal: (msg: Extract<ServerWsMessage, { type: 'webrtc_signal' }>) => void;
@@ -346,6 +361,39 @@ export class MultiplayerClient {
       case 'webrtc_signal':
         this.listeners.forEach((l) => l.onWebRtcSignal?.(msg));
         break;
+      case 'env_object_placed':
+        this.listeners.forEach((l) => l.onEnvObjectPlaced?.(msg));
+        break;
+      case 'env_object_moved':
+        this.listeners.forEach((l) => l.onEnvObjectMoved?.(msg));
+        break;
+      case 'env_object_removed':
+        this.listeners.forEach((l) => l.onEnvObjectRemoved?.(msg));
+        break;
+      case 'env_power_toggled':
+        this.listeners.forEach((l) => l.onEnvPowerToggled?.(msg));
+        break;
+      case 'env_terrain_modded':
+        this.listeners.forEach((l) => l.onEnvTerrainModded?.(msg));
+        break;
+      case 'env_building_damaged':
+        this.listeners.forEach((l) => l.onEnvBuildingDamaged?.(msg));
+        break;
+      case 'env_prop_destroyed_sync':
+        this.listeners.forEach((l) => l.onEnvPropDestroyedSync?.(msg));
+        break;
+      case 'env_physics_prop_synced':
+        this.listeners.forEach((l) => l.onEnvPhysicsPropSynced?.(msg));
+        break;
+      case 'env_flying_synced':
+        this.listeners.forEach((l) => l.onEnvFlyingSynced?.(msg));
+        break;
+      case 'env_flying_collected':
+        this.listeners.forEach((l) => l.onEnvFlyingCollected?.(msg));
+        break;
+      case 'env_world_reset':
+        this.listeners.forEach((l) => l.onEnvWorldReset?.(msg));
+        break;
     }
   }
 
@@ -452,6 +500,56 @@ export class MultiplayerClient {
     payload: unknown
   ): void {
     this.send({ type: 'webrtc_signal', toPlayerId, signalType, payload });
+  }
+
+  public sendEnvPlaceObject(obj: PlacedWorldObject): void {
+    this.send({ type: 'env_place_object', obj });
+  }
+
+  public sendEnvMoveObject(id: string, x: number, y: number, z: number, yaw: number): void {
+    this.send({ type: 'env_move_object', id, x, y, z, yaw });
+  }
+
+  public sendEnvRemoveObject(id: string): void {
+    this.send({ type: 'env_remove_object', id });
+  }
+
+  public sendEnvTogglePower(id: string, poweredOn: boolean): void {
+    this.send({ type: 'env_toggle_power', id, poweredOn });
+  }
+
+  public sendEnvTerrainMod(mod: TerrainModification): void {
+    this.send({ type: 'env_terrain_mod', mod });
+  }
+
+  public sendEnvBuildingDamage(mark: BuildingDamageMark): void {
+    this.send({ type: 'env_building_damage', mark });
+  }
+
+  public sendEnvPropDestroyed(propId: string): void {
+    this.send({ type: 'env_prop_destroyed', propId });
+  }
+
+  public sendEnvPhysicsPropUpdate(prop: PhysicsPropState): void {
+    this.send({ type: 'env_physics_prop_update', prop });
+  }
+
+  public sendEnvFlyingHit(
+    flyingId: string,
+    damage: number,
+    impactX: number,
+    impactY: number,
+    impactZ: number
+  ): void {
+    this.send({ type: 'env_flying_hit', flyingId, damage, impactX, impactY, impactZ });
+  }
+
+  public sendEnvFlyingCollect(wreckId: string): void {
+    this.send({ type: 'env_flying_collect', wreckId });
+  }
+
+  public sendEnvResetWorld(): void {
+    this.send({ type: 'env_reset_world' });
   }
 }
 
